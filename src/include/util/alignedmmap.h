@@ -74,6 +74,9 @@ namespace Hoard {
       // If the memory is already suitably aligned, just track size requests.
       if ((size_t) HL::MmapWrapper::Alignment % (size_t) Alignment == 0) {
 	void * ptr = HL::MmapWrapper::map (sz);
+	if (ptr == nullptr) {
+	  return nullptr;   // see below: never register [0, sz)
+	}
 #if TRACK_SIZE
 	MyMap.set (ptr, sz);
 #endif
@@ -88,6 +91,12 @@ namespace Hoard {
       // we're done.
 
       ptr = HL::MmapWrapper::map (sz);
+      if (ptr == nullptr) {
+	// Out of memory. Must not fall through: nullptr is "aligned", and
+	// registering [0, sz) in the ownership map would make xxowns() claim
+	// every low address for Hoard from then on.
+	return nullptr;
+      }
 
       if ((size_t) ptr == HL::align<Alignment>((size_t) ptr)) {
 	// We're done.

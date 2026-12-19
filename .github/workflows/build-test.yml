@@ -7,6 +7,29 @@ on:
     branches: [master, main]
 
 jobs:
+  formal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lean proofs
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          export PATH=$HOME/.elan/bin:$PATH
+          cd formal/lean && lake build
+          ! grep -rn "sorry" HoardFormal
+
+      - name: TLA+ model checking
+        run: |
+          curl -sSfL -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          cd formal/tla
+          J="java -cp ../../tla2tools.jar tlc2.TLC -workers auto -noGenerateSpecTE"
+          $J -config MCHoardLockingLive.cfg MCHoardLockingLive.tla | tee live.log
+          grep -q "No error has been found" live.log
+          # The shipped (pre-fix) push must still be caught:
+          $J -config MCHoardLocking_ShippedPush.cfg MCHoardLocking.tla | tee shipped.log || true
+          grep -q "Invariant DelayedBound is violated" shipped.log
+
   build-linux:
     runs-on: ubuntu-latest
     steps:
@@ -30,6 +53,13 @@ jobs:
           LD_PRELOAD=$HOARD ./overaligned
           LD_PRELOAD=$HOARD ./threadchurn 4 12
           LD_PRELOAD=$HOARD ./teardown 100
+
+      - name: White-box invariant tests (formal/ model conformance)
+        run: |
+          cmake -B tests/whitebox/build -S tests/whitebox -DCMAKE_BUILD_TYPE=Debug \
+            -DHEAP_LAYERS_DIR=$PWD/build/_deps/heap-layers-src
+          cmake --build tests/whitebox/build -j$(nproc)
+          for t in statsdrift threshold delayedcap; do tests/whitebox/build/$t; done
 
       - name: Build benchmarks
         run: |

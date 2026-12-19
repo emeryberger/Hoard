@@ -261,6 +261,16 @@ Globals that Hoard's own entry points touch **must be constant-initialized** —
 
 This bit the ownership bitmap (`ownershipmap.h` / `libhoard.cpp`): an array of `std::atomic<uint64_t>` **cannot** be constant-initialized with libc++ (its default constructor is not usable in a constant expression), so unoptimized builds emitted a dynamic initializer that walked all 2^24 elements at load and zeroed the map, wiping the ownership bits of every superblock mapped during startup. alloc8 then saw those pointers as foreign and misrouted their `free`/`malloc_size` (objc aborted with "corrupt data pointer"; `malloc_size` returned 0). Optimized builds constant-folded it to zerofill and were unaffected — an optimization-level-dependent miscompile of the invariant. The storage is now a plain `uint64_t` array (no constructor, always zerofill) accessed via `std::atomic_ref`, marked `constinit` so the compiler enforces it. It would also have touched all 128MB, turning reserved address space into resident memory.
 
+### Formal models (formal/)
+
+`formal/tla/HoardLocking.tla` (TLC) checks race freedom, lock order (superblock < per-thread heap < global), ownership-transfer safety, termination, and the delayed-queue cap. `formal/lean/` (core Lean, `lake build`) proves the blowup bound (per heap `7a ≤ 8u + 7(K+c)`, system-wide `7c·M ≤ 8·Umax + 7P(K+c)`), statistics accounting, the delayed cap for any thread count, and the TLAB capacity (`≤ T·(1 + 20/8)`, NOT `≤ T`). `tests/whitebox/` checks the same invariants against the real headers; see `formal/README.md`. Invariants a change must keep:
+
+- **Every change to a superblock's `objectsFree` is reported to HoardManager's stats.** No drain may happen below `ManageOneSuperblock`/`HoardManager` (one did in `HoardSuperblockHeader::malloc` and the in-use count drifted upward forever: `statsdrift`).
+- **Every decrement of `u` (free, freeMany, drain) is followed by the threshold test, and `slowPathFree` loops until the heap is back above it.** A single release does not restore the invariant.
+- **The delayed-queue slot is reserved by the `fetch_add` itself** (back out on failure); a load-check followed by an increment overshoots by up to one per concurrent pusher.
+- `_owner` is read without locks (RedirectFree, TLAB), so it stays `std::atomic` (relaxed). The lock-and-recheck supplies the ordering.
+- The threshold is computed in 64 bits. The `A < K ||` clause preserves the historical wrap-around behaviour, which releases more eagerly than the paper's predicate.
+
 ### Interposition-layer overhead (alloc8)
 
 Hoard's fast path is only as short as alloc8's entry points, which sit in front of every `malloc`/`free`. Measured on a tight recycle loop (M1 Max), alloc8's per-op entry work was **~36% of the whole allocation fast path**. It is now one acquire load (`g_fast` in alloc8) gating init, passthrough and stats together, and Hoard compiles with `-DALLOC8_NO_CALLER_RA` (CMakeLists.txt) because it never reads alloc8's caller-return-address hint — a `thread_local` store that cost ~15% on its own.

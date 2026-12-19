@@ -96,12 +96,12 @@ namespace Hoard {
       void * ptr = reapAlloc();
       assert ((ptr == nullptr) || ((size_t) ptr % Alignment == 0));
       if (HL_EXPECT_FALSE(!ptr)) {
-	// Before checking freelist, drain any delayed frees.
-	// This is cheap when empty (single atomic load).
-	if (hasDelayedFrees()) {
-	  drainDelayedFrees();
-	}
-	// Slow path: allocate from freelist.
+	// Slow path: allocate from freelist. Do NOT drain the delayed queue
+	// here: a drain changes _objectsFree, and the owning HoardManager must
+	// subtract the drained count from its in-use statistics, which it
+	// cannot do if the count is swallowed at this level. Draining is done
+	// (and reported) by ManageOneSuperblock and HoardManager instead; see
+	// formal/lean/HoardFormal/Accounting.lean.
 	ptr = freeListAlloc();
 	assert ((ptr == nullptr) || ((size_t) ptr % Alignment == 0));
       }
@@ -202,12 +202,18 @@ namespace Hoard {
       return _objectsFree;
     }
 
+    /// The owner is read WITHOUT any lock by RedirectFree::free/freeMany
+    /// (to pick which heap lock to take) and by the TLAB's local/foreign
+    /// classification, while owners write it under their locks; hence
+    /// atomic. Relaxed suffices: readers re-check it under the owner's lock
+    /// before touching the superblock, and the lock supplies the ordering
+    /// (formal/tla/HoardLocking.tla, OwnerChangeSafe + RaceFree).
     HeapType * getOwner() const {
-      return _owner;
+      return _owner.load (std::memory_order_relaxed);
     }
 
     void setOwner (HeapType * o) {
-      _owner = o;
+      _owner.store (o, std::memory_order_relaxed);
     }
 
     bool isValid() const {
@@ -355,8 +361,8 @@ namespace Hoard {
     /// The list of freed objects.
     FreeSLList _freeList;
 
-    /// The owner of this superblock.
-    alignas(CACHE_LINE_SIZE) HeapType * _owner;
+    /// The owner of this superblock (see getOwner()).
+    alignas(CACHE_LINE_SIZE) std::atomic<HeapType *> _owner;
 
     /// The preceding superblock in a linked list.
     BlockType* _prev;
@@ -401,14 +407,25 @@ namespace Hoard {
 
     /// Try to push to delayed free queue (lock-free, bounded).
     /// @return true if pushed, false if queue full (caller should use slow path)
+    ///
+    /// The cap must hold for any number of concurrent pushers: the blowup
+    /// bound charges at most maxDelayedFrees() parked objects per
+    /// superblock. A separate load-check followed by fetch_add (as this used
+    /// to do) lets every pusher that loads before any of them increments
+    /// pass, overshooting to max + N - 1. Reserving the slot with the
+    /// fetch_add itself, and backing out on failure, is exact
+    /// (formal/lean/HoardFormal/DelayedQueue.lean, dq_bound). The cheap
+    /// relaxed load in front keeps a full queue from being hammered with
+    /// increments.
     inline bool tryPushDelayedFree(void* ptr) {
-      // Check if queue is full (approximate, may have races but safe)
-      unsigned int count = _delayedFreeCount.load(std::memory_order_relaxed);
-      if (count >= maxDelayedFrees()) {
+      const unsigned int max = maxDelayedFrees();
+      if (_delayedFreeCount.load(std::memory_order_relaxed) >= max) {
         return false;  // Queue full, use slow path
       }
-      // Optimistically increment count
-      _delayedFreeCount.fetch_add(1, std::memory_order_relaxed);
+      if (_delayedFreeCount.fetch_add(1, std::memory_order_relaxed) >= max) {
+        _delayedFreeCount.fetch_sub(1, std::memory_order_relaxed);
+        return false;  // Lost the race for the last slot
+      }
       // Push to lock-free queue
       _delayedFreeList.push(ptr);
       return true;
@@ -435,7 +452,8 @@ namespace Hoard {
         count++;
         list = reinterpret_cast<AtomicFreeList::Entry*>(next);
       }
-      // Update delayed count (may go slightly negative due to races, but safe)
+      // Release the drained slots. Never underflows: every linked entry
+      // reserved its slot before linking, so count <= _delayedFreeCount.
       _delayedFreeCount.fetch_sub(count, std::memory_order_relaxed);
       return count;
     }

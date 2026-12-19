@@ -44,7 +44,8 @@ namespace Hoard {
   public:
 
     ManageOneSuperblock()
-      : _current (nullptr)
+      : _current (nullptr),
+	_drained (0)
     {}
 
     typedef typename SuperHeap::SuperblockType SuperblockType;
@@ -131,6 +132,15 @@ namespace Hoard {
       return 0;
     }
 
+    /// Objects drained from delayed queues by malloc's slow path since the
+    /// last call; the caller (HoardManager::getObject) must subtract them
+    /// from its in-use statistics. Resets the count.
+    inline unsigned int takeDrained() {
+      auto d = _drained;
+      _drained = 0;
+      return d;
+    }
+
   private:
 
     /// Obtain a superblock and return an object from it.
@@ -145,6 +155,11 @@ namespace Hoard {
 	    return nullptr;
 	  }
 	}
+	// Reclaim any cross-thread frees parked on it before deciding it is
+	// full. Counted, not swallowed: see takeDrained().
+	if (_current->hasDelayedFrees()) {
+	  _drained += _current->drainDelayedFrees();
+	}
 	// Try to allocate memory from it.
 	ptr = _current->malloc (sz);
 	if (!ptr) {
@@ -158,6 +173,9 @@ namespace Hoard {
 
     /// The current superblock.
     SuperblockType * _current;
+
+    /// Objects drained by slowMallocPath, not yet reported (takeDrained).
+    unsigned int _drained;
 
   };
 
