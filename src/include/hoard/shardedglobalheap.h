@@ -86,7 +86,9 @@ namespace Hoard {
       }
     }
 
-    ShardedGlobalHeap() {
+    ShardedGlobalHeap()
+      : _myShard ((int) (nextShard().fetch_add (1, std::memory_order_relaxed) % NumShards))
+    {
       for (int i = 0; i < NumShards; i++) {
         _shards[i] = getShardHeap(i);
       }
@@ -133,6 +135,9 @@ namespace Hoard {
       }
 
       int shard = getThreadShard();
+      // Publish the hint BEFORE the superblock becomes visible in the shard
+      // (see _avail): the hint may over-count, never under-count.
+      hint (shard, sz).fetch_add (1, std::memory_order_relaxed);
       _shards[shard]->put((typename SuperHeap::SuperblockType *) s, sz);
     }
 
@@ -141,8 +146,7 @@ namespace Hoard {
       int localShard = getThreadShard();
 
       // Fast path: try local shard first (likely no contention)
-      auto * s = reinterpret_cast<SuperblockType *>(
-        _shards[localShard]->get(sz, reinterpret_cast<SuperHeap *>(dest)));
+      auto * s = tryShard (localShard, sz, dest);
       if (s) {
         assert(s->isValidSuperblock());
         releaseFromRetainCache (s);
@@ -158,8 +162,18 @@ namespace Hoard {
   private:
 
     // Get the shard index for the current thread
-    static int getThreadShard() {
-      return (int)(HL::CPUInfo::getThreadId() % NumShards);
+    //
+    // NOT derived from the thread id: on Linux and macOS getThreadId() is
+    // pthread_self() >> 12, and thread stacks (8MB glibc, 512KB macOS) are
+    // multiples of 64 pages, so threads collapsed onto a handful of
+    // residues mod 64 (64 threads -> 7 distinct shards on Linux, 16 on
+    // macOS) and the global heap was effectively barely sharded. Each
+    // per-thread heap owns one ShardedGlobalHeap object (HoardManager::_ph)
+    // and threads map to heaps round-robin, so assigning shards round-robin
+    // at construction spreads heaps evenly and keeps each thread's shard
+    // stable.
+    int getThreadShard() const {
+      return _myShard;
     }
 
     // Simple deterministic victim selection based on thread ID and attempt
@@ -185,26 +199,25 @@ namespace Hoard {
       if (victim2 == localShard) victim2 = (victim2 + 1) % NumShards;
 
       // Try victim1 first
-      auto * s = reinterpret_cast<SuperblockType *>(
-        _shards[victim1]->get(sz, reinterpret_cast<SuperHeap *>(dest)));
+      auto * s = tryShard (victim1, sz, dest);
       if (s) {
         assert(s->isValidSuperblock());
         return s;
       }
 
       // Try victim2
-      s = reinterpret_cast<SuperblockType *>(
-        _shards[victim2]->get(sz, reinterpret_cast<SuperHeap *>(dest)));
+      s = tryShard (victim2, sz, dest);
       if (s) {
         assert(s->isValidSuperblock());
         return s;
       }
 
-      // Last resort: scan remaining shards (rare case)
+      // Last resort: scan remaining shards. Empty shards are skipped
+      // without taking their locks, so a miss (the global heap has nothing
+      // of this class) costs 64 relaxed loads, not 64 lock acquisitions.
       for (int i = 0; i < NumShards; i++) {
         if (i == localShard || i == victim1 || i == victim2) continue;
-        s = reinterpret_cast<SuperblockType *>(
-          _shards[i]->get(sz, reinterpret_cast<SuperHeap *>(dest)));
+        s = tryShard (i, sz, dest);
         if (s) {
           assert(s->isValidSuperblock());
           return s;
@@ -214,7 +227,56 @@ namespace Hoard {
       return nullptr;
     }
 
+    /// Take a superblock of sz's class from shard i, skipping the lock when
+    /// the shard's hint says it has none.
+    SuperblockType * tryShard (int i, size_t sz, void * dest) {
+      auto h = hint (i, sz);
+      if (h.load (std::memory_order_relaxed) == 0) {
+        return nullptr;
+      }
+      auto * s = reinterpret_cast<SuperblockType *>(
+        _shards[i]->get(sz, reinterpret_cast<SuperHeap *>(dest)));
+      if (s) {
+        // Retract the hint only AFTER the superblock has left the shard.
+        h.fetch_sub (1, std::memory_order_relaxed);
+      }
+      return s;
+    }
+
     SuperHeap * _shards[NumShards];
+
+    const int _myShard;
+
+    static std::atomic<unsigned int> & nextShard() {
+      static std::atomic<unsigned int> n { 0 };   // constant-initialized
+      return n;
+    }
+
+    /// Per-shard, per-size-class upper bound on the superblocks the shard
+    /// holds. put() increments before inserting; get() decrements after
+    /// removing; so at every point in the counter's modification order it is
+    /// >= the true count, and a zero means the shard is empty for that class
+    /// (for any put that happens-before the read). A false zero would make
+    /// getAnotherSuperblock map fresh memory while reusable superblocks sit
+    /// in the global heap, which is exactly the step Hoard's blowup bound
+    /// forbids (fresh memory may be mapped only when the global heap has
+    /// nothing of that class to reuse); an over-count only costs a wasted
+    /// lock.
+    ///
+    /// Process-wide, like the shards themselves: every per-thread heap holds
+    /// its own ShardedGlobalHeap object (HoardManager::_ph), so per-object
+    /// hints would hide one heap's releases from every other heap. Plain
+    /// integers accessed through atomic_ref so the storage is zero-filled at
+    /// load time with no dynamic initializer (see "Statically-initialized
+    /// globals" in CLAUDE.md: arrays of std::atomic are not constant-
+    /// initializable with libc++).
+    struct alignas(64) ShardHints {
+      uint32_t n[SuperHeap::NumSizeClasses];
+    };
+    static std::atomic_ref<uint32_t> hint (int shard, size_t sz) {
+      alignas(64) static ShardHints hints[NumShards];
+      return std::atomic_ref<uint32_t> (hints[shard].n[SuperHeap::sizeClassOf (sz)]);
+    }
 
     static SuperHeap * getShardHeap(int index) {
       // alignas: placement-new into an under-aligned buffer is UB (see

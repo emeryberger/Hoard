@@ -261,7 +261,16 @@ namespace Hoard {
   template <size_t Alignment_,
 	    class LockType>
   class AlignedMmap :
-    public ExactlyOneHeap<LockedHeap<LockType, AlignedMmapInstance<Alignment_> > > {};
+    public ExactlyOneHeap<AlignedMmapInstance<Alignment_> > {
+    // No lock. AlignedMmapInstance keeps no state of its own (TRACK_SIZE is
+    // off): every call is mmap/munmap plus atomic updates to the ownership
+    // bitmap, which clears a range's bits BEFORE unmapping it, so a range can
+    // only be re-registered after the kernel has handed it out again. The
+    // lock this used to take was held across the mmap syscall, which
+    // serialized heap growth: 99.9% of acquisitions contended and 30 s of
+    // summed waiting in a 0.86 s linux-scalability run at 64 threads.
+    // (LockType is kept for interface compatibility.)
+  };
 
 }
 

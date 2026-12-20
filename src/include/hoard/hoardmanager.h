@@ -258,6 +258,12 @@ namespace Hoard {
       allocated = _stats(binIndex).getAllocated();
     }
 
+    /// Size-class index (bin) of a request size, and the number of bins
+    /// (used by ShardedGlobalHeap's per-shard availability hints).
+    static int sizeClassOf (size_t sz) { return binType::getSizeClass (sz); }
+    enum { NumSizeClasses = HL::bins<typename SuperblockType_::Header,
+				     sizeof(SuperblockType_)>::NUM_BINS };
+
     INLINE void lock() {
       _theLock.lock();
     }
@@ -298,10 +304,11 @@ namespace Hoard {
     /// The emptiness threshold has been crossed: give superblocks to the
     /// parent heap until it no longer is.
     ///
-    /// This is what makes Hoard's per-heap invariant hold after EVERY
-    /// operation (7a <= 8u + 7K; formal/lean/HoardFormal/HeapBound.lean). It
-    /// must loop: a single release is not enough after a batch free
-    /// (freeMany drops u by up to 64), after a delayed-queue drain, or when
+    /// This is what makes Hoard's per-heap invariant hold after every free
+    /// (7a <= 8u + 7K; formal/lean/HoardFormal/HeapBound.lean; the owner's
+    /// refill drain in getObject is the one untested decrement, see there).
+    /// It must loop: a single release is not enough after a batch free
+    /// (freeMany drops u by up to 64), or when
     /// the superblock given away is the nearly-full current one. The loop
     /// terminates: each iteration removes a superblock, and an empty heap
     /// (a == 0) is never below the threshold.
@@ -417,13 +424,20 @@ namespace Hoard {
       drained += _otherBins(binIndex).takeDrained();
       auto& stats = _stats(binIndex);
       stats.setInUse (stats.getInUse() - drained + (ptr ? 1 : 0));
-      // A drain lowers u exactly as a free does, so it must face the same
-      // emptiness test or the heap can sit below its threshold indefinitely.
-      if (HL_EXPECT_FALSE(drained != 0) &&
-	  thresholdFunctionClass::function (stats.getInUse(),
-					    stats.getAllocated(), sz)) {
-	slowPathFree (binIndex);
-      }
+      // No emptiness test here, although the drain lowers u. Every object
+      // drained here sits in the CURRENT superblock (the getObject drain is
+      // of _current; the slow path drains only the superblock it installs,
+      // after putting away full ones), and this heap is about to allocate
+      // from exactly those objects. So the unchecked slack is at most the
+      // free slots of one superblock per class, which the blowup proof
+      // charges explicitly (formal/lean/HoardFormal/HeapBound.lean:
+      // 7a <= 8u + 7K + 15c instead of 7(K + c)); every other decrement of u
+      // is still tested. Testing here made the heap give away the very
+      // superblock it was refilling from, then fetch it straight back: with
+      // honest accounting, a consumer thread that drains remote frees
+      // ping-ponged superblocks through the global heap on almost every
+      // refill (rptest at 64 threads went from 25 s to 249 s while the
+      // global-heap shards were also collapsed).
       return ptr;
     }
 

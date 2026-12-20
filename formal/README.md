@@ -41,9 +41,9 @@ for t in statsdrift threshold delayedcap; do build-wb/$t; done
 | Every malloc/free/freeMany completes, including the ownership-retry loop (no deadlock or livelock; strong fairness, bounded moves) | `Termination` (2-thread instance) | holds |
 | Delayed queue never exceeds `maxDelayedFrees()` | `DelayedBound` (TLC); `DelayedQueue.lean` `dq_bound`, **any number of threads** | fixed code: holds; shipped: **violated** |
 | Recorded in-use count == Σ (total − objectsFree) over owned superblocks | `Accounting.lean` `astep_preserves` | fixed code: holds; shipped: **violated** |
-| Per-heap bound `7a ≤ 8u + 7(K + c)` after every operation | `HeapBound.lean` `reachable_inv` | fixed code: holds; shipped: not inductive |
-| Program-level blowup: `4a ≤ 8(live + TLAB) + 7(K + c)` for every size class, charging delayed-queue objects as waste | `program_bound_classes` | holds |
-| Hoard's theorem, P heaps + global heap: memory ever mapped `7c·M ≤ 8·U_max + 7P(K + c)` | `system_bound` | holds |
+| Per-heap bound `7a ≤ 8u + 7K + 15c` after every operation (the extra `8c`: the owner's refill drain skips the test, and its slack is confined to the current superblock) | `HeapBound.lean` `reachable_inv`, `inv_bound` | holds; the exact `7(K + c)` bound is not inductive under that drain (`untested_drain_exceeds_exact_bound`) |
+| Program-level blowup: `4a ≤ 8(live + TLAB) + 7K + 15c` for every size class, charging delayed-queue objects as waste | `program_bound_classes` | holds |
+| Hoard's theorem, P heaps + global heap: memory ever mapped `7c·M ≤ 8·U_max + P(7K + 15c)` | `system_bound` | holds |
 | Threshold predicate evaluated without overflow | `Threshold.lean` `shipped_overflow` | shipped: **wraps at 2^29 objects** |
 | TLAB capacity: `bytes ≤ T(1 + N/8)`, i.e. ≤ 56MB per thread at the 16MB cap | `TLAB.lean` `tlab_bound_hoard` | holds; the documented `bytes ≤ T` is false (`refill_exceeds`) |
 | Size-class table: 40 classes, all 16-aligned, ≥ 7 objects per superblock, delayed cap ≤ 3/8 of a superblock | `SizeClasses.lean` | holds (by `decide`) |
@@ -66,7 +66,11 @@ for t in statsdrift threshold delayedcap; do build-wb/$t; done
    with no test at all. And the superblock given away can be the nearly-full current
    one. Any of these can leave the heap below the threshold indefinitely. Fix:
    `slowPathFree` loops while the threshold is crossed (it terminates, because an
-   empty heap is never below it), and `getObject` runs the test after a drain.
+   empty heap is never below it). The owner's refill drain in `getObject` is the one
+   decrement left untested, on purpose: testing it made a heap give away the
+   superblock it was refilling from and fetch it straight back (see "Superblock
+   ping-pong" below). Its slack is confined to the current superblock, and
+   `HeapBound.lean` charges it explicitly (`+8c`).
 4. **32-bit overflow in the threshold** (`hoardThresholdFunctionClass`). `8*u` and `7*a`
    were `unsigned int`, so they wrap once a heap holds 2^29 objects of one class
    (8 GiB of 16-byte objects), and a nearly full heap looks nearly empty. Fix: 64-bit
@@ -81,6 +85,32 @@ for t in statsdrift threshold delayedcap; do build-wb/$t; done
 7. **Wrong TLAB bound in the documentation** (`tlab.h`). `_localHeapBytes ≤ _adaptiveThreshold` does
    not hold, because refill adds up to T/8 to an empty bin without checking headroom. The
    true bound, now proved and documented, is 3.5 × T.
+
+8. **Global-heap shards collapsed** (`shardedglobalheap.h`). The shard was
+   `getThreadId() % 64`, and `getThreadId()` is `pthread_self() >> 12`. Thread
+   stacks are multiples of 64 pages (8MB on glibc, 512KB on macOS), so 64 threads
+   landed on 7 distinct shards on Linux and 16 on macOS (an assertion-build rptest
+   had every thread on shard 63). Found while chasing a hang in the assertion build
+   (below). Fix: shards are assigned round-robin when each per-thread heap's
+   `ShardedGlobalHeap` is constructed, plus per-shard, per-class availability hints
+   so the miss path skips empty shards without locking them (2.0M → 5.4K shard-lock
+   acquisitions in an 8-thread linux-scalability run). A hint never under-counts:
+   `put` increments before inserting and `get` decrements after removing, since a
+   false zero would map fresh memory while reusable superblocks sit in the global
+   heap.
+
+### Superblock ping-pong (a regression in an earlier revision of this branch)
+
+Fixes 1 and 3 together made Hoard much slower at high thread counts (rptest at 64
+threads: 249s vs 25s on the main branch). Honest accounting (fix 1) means a
+consumer thread that drains remote frees really does see its `u` drop, and the
+post-drain test (the first version of fix 3) then gave away the superblock it was
+refilling from, only to fetch it straight back on the next refill. With the shards
+collapsed (bug 8) every such round trip contended on one lock. The fix has two
+parts: no test after the owner's refill drain (the `getObject` change above; the
+blowup proof now charges one superblock per class for it), and real sharding.
+Bisection on a 192-core Linux host (rptest, 32 threads, 5 runs): main branch 8–10s,
+earlier revision 21–43s, with the shard fix 10–11s.
 
 ## Deliberate deviation, documented, not changed
 
