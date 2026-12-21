@@ -53,6 +53,7 @@
 #ifndef HOARD_SIZECLASSES_H
 #define HOARD_SIZECLASSES_H
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -143,8 +144,11 @@ namespace Hoard {
       return classForReference(kLutMaxSize);
     }
 
+    /// floor(log2(n)), 0 for n <= 1. std::bit_width compiles to one
+    /// lzcnt/clz; the recursive form it replaces compiled to a shift loop
+    /// on the malloc path of every object above kLutMaxSize.
     constexpr unsigned int ilog2c(size_t n) {
-      return (n <= 1) ? 0 : 1 + ilog2c(n / 2);
+      return (n <= 1) ? 0 : (unsigned int) std::bit_width(n) - 1;
     }
 
     /// Closed form for kLutMaxSize < sz <= kBigObject (no table scan).
