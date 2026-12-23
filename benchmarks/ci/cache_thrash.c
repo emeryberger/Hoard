@@ -32,6 +32,7 @@ static BENCH_THREAD_RETURN worker(void* arg) {
   for (int i = 0; i < working_set; i++) {
     ptrs[i] = (char*)malloc(obj_size);
     if (ptrs[i]) memset(ptrs[i], (char)i, obj_size);
+    bench_escape(ptrs[i]);
   }
 
   /* Thrash: randomly access and reallocate */
@@ -43,6 +44,9 @@ static BENCH_THREAD_RETURN worker(void* arg) {
       for (int j = 0; j < obj_size; j += 64) {
         ptrs[idx][j] = (char)(ptrs[idx][j] + 1);
       }
+      /* Every object is freed unread, so without this the accesses (and,
+         with them, the reallocations below) are dead and clang deletes them. */
+      bench_escape(ptrs[idx]);
     }
 
     /* Occasionally reallocate */
@@ -50,6 +54,7 @@ static BENCH_THREAD_RETURN worker(void* arg) {
       free(ptrs[idx]);
       ptrs[idx] = (char*)malloc(obj_size);
       if (ptrs[idx]) memset(ptrs[idx], (char)i, obj_size);
+      bench_escape(ptrs[idx]);
     }
   }
 

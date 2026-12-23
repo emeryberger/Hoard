@@ -24,6 +24,7 @@ int main(int argc, char** argv) {
     char* p = (char*)malloc(size);
     if (p) {
       memset(p, (char)(i & 0xFF), size);
+      bench_escape(p);  /* else the malloc/memset/free is dead and elided */
       free(p);
     }
   }

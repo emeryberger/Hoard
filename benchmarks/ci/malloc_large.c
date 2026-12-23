@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
       p[0] = 1;
       p[size / 2] = 2;
       p[size - 1] = 3;
+      bench_escape(p);  /* else the malloc/stores/free is dead and elided */
       free(p);
     }
   }
