@@ -62,7 +62,21 @@ namespace Hoard {
   
   /// Size, in bytes, of the largest object we will cache on a
   /// thread-local allocation buffer.
-  enum { LargestSmallObject = 1024UL };
+  /// Kept equal to sizeclasses::kLutMaxSize (HOARD_TLAB_MAX_OBJECT): the
+  /// TLAB fast path classifies by that lookup table alone.
+#ifndef HOARD_TLAB_MAX_OBJECT
+// Every small size class (up to 32KB) is cached in the TLAB, as mimalloc
+// does: with only <= 1024 bytes, larger requests took the heap lock on every
+// operation (larson 16-4096B: 0.84 -> 1.38G ops/s; rptest 1.8-2.2x faster;
+// ~25-30% more peak RSS on mstress and larson-wide, ~10% slower on prodcons
+// with 32KB objects). Windows (64KB superblocks, generic bins) keeps 1024.
+#if defined(_WIN32)
+#define HOARD_TLAB_MAX_OBJECT 1024
+#else
+#define HOARD_TLAB_MAX_OBJECT 32768
+#endif
+#endif
+  enum { LargestSmallObject = HOARD_TLAB_MAX_OBJECT };
     
 }
 

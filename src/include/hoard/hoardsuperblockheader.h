@@ -16,6 +16,7 @@
 #ifndef HOARD_HOARDSUPERBLOCKHEADER_H
 #define HOARD_HOARDSUPERBLOCKHEADER_H
 
+#include <cstring>
 #include <stdio.h>
 
 
@@ -110,6 +111,53 @@ namespace Hoard {
 	assert ((size_t) ptr % Alignment == 0);
       }
       return ptr;
+    }
+
+    /// Allocate up to n objects at once (bump region first, then the
+    /// freelist); returns how many. Equivalent to n calls of malloc() that
+    /// stop at the first failure, with the counters updated once. Like
+    /// malloc(), never drains the delayed queue.
+    INLINE size_t mallocMany (void ** out, size_t n) {
+      assert (isValid());
+      size_t k = (n < _reapableObjects) ? n : (size_t) _reapableObjects;
+      if (k) {
+	char * p = _position;
+	const size_t osz = _objectSize;
+	for (size_t i = 0; i < k; i++) {
+	  out[i] = p;
+	  p += osz;
+	}
+	_position = p;
+	_reapableObjects -= k;
+      }
+      size_t got = k;
+      while (got < n) {
+	auto * ptr = _freeList.get();
+	if (ptr == nullptr) {
+	  break;
+	}
+	out[got++] = ptr;
+      }
+      assert (_objectsFree >= got);
+      _objectsFree -= got;
+      return got;
+    }
+
+    /// Free n objects of this superblock at once. Equivalent to n calls of
+    /// free(): the superblock can only become completely empty on the LAST
+    /// object of the run (objectsFree cannot exceed totalObjects), so the
+    /// empty test runs once at the end.
+    INLINE void freeMany (void ** objs, size_t n) {
+      assert (isValid());
+      for (size_t i = 0; i < n; i++) {
+	assert ((size_t) objs[i] % Alignment == 0);
+	_freeList.insert (reinterpret_cast<FreeSLList::Entry *>(objs[i]));
+      }
+      _objectsFree += (unsigned int) n;
+      assert (_objectsFree <= _totalObjects);
+      if (HL_EXPECT_FALSE(_objectsFree == _totalObjects)) {
+	clear();
+      }
     }
 
     INLINE void free (void * ptr) {
@@ -382,6 +430,16 @@ namespace Hoard {
     /// Used to bound the queue size and preserve blowup.
     std::atomic<unsigned int> _delayedFreeCount{0};
 
+#if HOARD_LOCKFREE_REMOTE
+    /// Lock-free remote-free protocol (formal/tla/HoardDelegation.tla).
+    /// 1 while this superblock sits on (or is being pushed to) exactly one
+    /// heap's notify list; set by the remote freer that wins the 0 -> 1
+    /// CAS, cleared only by the token holder of the owning heap, just
+    /// before it drains. The intrusive link is valid only while queued.
+    std::atomic<uint32_t> _notifyQueued{0};
+    std::atomic<void *> _notifyNext{nullptr};
+#endif
+
   public:
     // ========== Lock-Free Delayed Free API ==========
     //
@@ -431,6 +489,66 @@ namespace Hoard {
       return true;
     }
 
+#if HOARD_LOCKFREE_REMOTE
+    /// Remote free, lock-free and UNBOUNDED: promptness (not a cap) keeps
+    /// the blowup bound, because the freer then makes sure the owner's token
+    /// holder processes this superblock (RedirectFree::free).
+    /// @return true iff the caller must queue this superblock for its owner.
+    ///
+    /// Batched: the freer queues the superblock only once enough frees are
+    /// pending to be worth a token acquisition (notifyThreshold), or when the
+    /// pending frees would leave it completely empty (so an idle owner's
+    /// empty superblocks still flow to the global heap and get purged).
+    /// Fewer than notifyThreshold() frees can thus stay pending on a
+    /// superblock whose owner never allocates from it again -- a per-
+    /// superblock bound of at most 1/8 of its objects, the same kind of
+    /// bound the old delayed-queue cap provided, but without its locked
+    /// fallback.
+    inline bool pushRemoteFree (void * ptr) {
+      const auto pending =
+	_delayedFreeCount.fetch_add (1, std::memory_order_relaxed) + 1;
+      _delayedFreeList.push (ptr);
+      // Racy read of the owner's free count: only decides WHEN to notify.
+      const auto freeNow = __atomic_load_n (&_objectsFree, __ATOMIC_RELAXED);
+      if (pending < notifyThreshold() && pending + freeNow < _totalObjects) {
+	return false;
+      }
+      // Dekker with clearNotify(): either our push is seen by the drain
+      // that follows the clear, or our CAS sees the cleared flag.
+      std::atomic_thread_fence (std::memory_order_seq_cst);
+      uint32_t idle = 0;
+      return _notifyQueued.compare_exchange_strong (idle, 1,
+                                                    std::memory_order_seq_cst);
+    }
+#ifndef HOARD_EXP_NOTIFY_DIV
+#define HOARD_EXP_NOTIFY_DIV 8
+#endif
+#ifndef HOARD_EXP_NOTIFY_NUM
+#define HOARD_EXP_NOTIFY_NUM 1
+#endif
+    unsigned int notifyThreshold() const {
+      const unsigned int eighth =
+	_totalObjects * HOARD_EXP_NOTIFY_NUM / HOARD_EXP_NOTIFY_DIV + 1;
+      return (eighth < 64) ? eighth : 64;
+    }
+    /// Token holder of the owner, just before draining.
+    inline void clearNotify() {
+      _notifyQueued.store (0, std::memory_order_seq_cst);
+      std::atomic_thread_fence (std::memory_order_seq_cst);
+    }
+    inline BlockType * getNotifyNext() const {
+      return reinterpret_cast<BlockType *>(_notifyNext.load (std::memory_order_relaxed));
+    }
+    inline void setNotifyNext (void * n) {
+      _notifyNext.store (n, std::memory_order_relaxed);
+    }
+#endif
+
+    /// Remote frees pushed but not yet drained (approximate; diagnostics).
+    unsigned int pendingRemoteFrees() const {
+      return _delayedFreeCount.load (std::memory_order_relaxed);
+    }
+
     /// Check if delayed frees are pending (fast check for drain trigger).
     inline bool hasDelayedFrees() const {
       return !_delayedFreeList.isEmpty();
@@ -444,6 +562,33 @@ namespace Hoard {
       if (!list) return 0;
 
       unsigned int count = 0;
+#if HOARD_EXP_SPLICE
+      // Splice the whole remote list onto the freelist: the links are
+      // already in FreeSLList's format (one pointer at offset 0), so walk it
+      // read-only for the count and tail, then patch the tail alone --
+      // instead of rewriting every object's link (an extra coherence
+      // upgrade per object on lines the remote freers just dirtied).
+      static_assert (sizeof(FreeSLList) == sizeof(void *) &&
+		     sizeof(AtomicFreeList::Entry) == sizeof(void *),
+		     "splice assumes single-pointer list heads and links");
+      {
+	auto * first = list;
+	auto * tail = list;
+	count = 1;
+	for (auto * n = tail->next.load(std::memory_order_relaxed); n != nullptr;
+	     n = tail->next.load(std::memory_order_relaxed)) {
+	  tail = n;
+	  count++;
+	}
+	void * oldHead;
+	memcpy (&oldHead, &_freeList, sizeof(void *));
+	tail->next.store (reinterpret_cast<AtomicFreeList::Entry *>(oldHead),
+			  std::memory_order_relaxed);
+	void * newHead = first;
+	memcpy (&_freeList, &newHead, sizeof(void *));
+	_objectsFree += count;
+      }
+#else
       while (list != nullptr) {
         auto* next = list->next.load(std::memory_order_relaxed);
         // Free to local freelist (same as normal free path)
@@ -452,6 +597,7 @@ namespace Hoard {
         count++;
         list = reinterpret_cast<AtomicFreeList::Entry*>(next);
       }
+#endif
       // Release the drained slots. Never underflows: every linked entry
       // reserved its slot before linking, so count <= _delayedFreeCount.
       _delayedFreeCount.fetch_sub(count, std::memory_order_relaxed);

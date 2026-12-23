@@ -10,7 +10,7 @@ set(HEAP_LAYERS_DIR ${HOARD_ROOT}/build/_deps/heap-layers-src CACHE PATH "Heap-L
 include_directories(${HOARD_ROOT} ${HOARD_ROOT}/src/include ${HOARD_ROOT}/src/include/hoard
                     ${HOARD_ROOT}/src/include/superblocks ${HOARD_ROOT}/src/include/util
                     ${HEAP_LAYERS_DIR})
-foreach(t statsdrift threshold delayedcap)
+foreach(t statsdrift threshold delayedcap remoteprompt)
   add_executable(${t} ${t}.cpp)
   target_link_libraries(${t} Threads::Threads)
 endforeach()

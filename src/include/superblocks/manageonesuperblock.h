@@ -63,6 +63,16 @@ namespace Hoard {
       return slowMallocPath (sz);
     }
 
+    /// Allocate up to n objects from the CURRENT superblock only, without
+    /// draining or switching superblocks (0 if there is none or it is
+    /// exhausted). The caller accounts for them in its statistics.
+    inline size_t mallocManyCurrent (void ** out, size_t n) {
+      if (likely(_current)) {
+	return _current->mallocMany (out, n);
+      }
+      return 0;
+    }
+
     /// Try to free the pointer to this superblock first.
     inline void free (void * ptr) {
       SuperblockType * s = SuperHeap::getSuperblock (ptr);
@@ -83,12 +93,19 @@ namespace Hoard {
     /// the emptiness lists -- where it does not belong -- and corrupt them.
     inline void freeRun (SuperblockType * s, void ** objs, size_t n) {
       if (likely(s == _current)) {
-	for (size_t i = 0; i < n; i++) {
-	  _current->free (objs[i]);
-	}
+	_current->freeMany (objs, n);
       } else {
 	SuperHeap::freeRun (s, objs, n);
       }
+    }
+
+    /// Drain an owned superblock's pending remote frees. MUST mirror free():
+    /// the cached _current is not on the emptiness lists.
+    inline unsigned int drainSuperblock (SuperblockType * s) {
+      if (s == _current) {
+	return _current->drainDelayedFrees();
+      }
+      return SuperHeap::drainSuperblock (s);
     }
 
     /// Get the current superblock and remove it.
@@ -103,6 +120,13 @@ namespace Hoard {
       }
     }
 
+    /// The superblock to give back to the parent heap. (Tried: emptiest
+    /// listed one first instead of the current one -- mixed, -22%..+7% live
+    /// objects migrated across benchmarks; not adopted.)
+    SuperblockType * getForRelease() {
+      return get();
+    }
+
     /// Put the superblock into the cache.
     inline void put (SuperblockType * s) {
       if (!s || (s == _current) || (!s->isValidSuperblock())) {
@@ -115,6 +139,11 @@ namespace Hoard {
 	SuperHeap::put (_current);
       }
       _current = s;
+    }
+
+    /// Whether s is the superblock this bin is allocating from.
+    inline bool isCurrent (const SuperblockType * s) const {
+      return s == _current;
     }
 
     /// Whether the current superblock has pending cross-thread frees.

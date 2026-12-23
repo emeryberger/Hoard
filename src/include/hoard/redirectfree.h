@@ -17,6 +17,7 @@
 #define HOARD_REDIRECTFREE_H
 
 #include "heaplayers.h"
+#include "../util/lockstats.h"
 
 namespace Hoard {
 
@@ -29,6 +30,61 @@ namespace Hoard {
   template <class Heap,
 	    typename SuperblockType_>
   class RedirectFree {
+#if HOARD_LOCKFREE_REMOTE && HOARD_EXP_DEFER_HELP
+#ifndef HOARD_EXP_DEFER_NOFLUSH
+#define HOARD_EXP_DEFER_NOFLUSH 0   // positive control only (remoteprompt)
+#endif
+    /// Per-thread deferred helps for the lock-free remote-free protocol.
+    ///
+    /// A freer that wins a superblock's notify flag must make sure the owner
+    /// processes it: either a release of the owner's lock re-checks the
+    /// notify list after the push, or the freer helps (try_lock). Helping at
+    /// once costs a remote lock acquisition on almost every notify when the
+    /// owner is busy; but a busy owner's own next release does the work. So
+    /// the help is deferred: the freer records the owner's unlock epoch
+    /// (bumped under the lock, before the release fence) and, Slots notifies
+    /// later, helps only if the epoch has not moved -- if it has, some
+    /// release started after our push and its re-check saw it. Entries left
+    /// at thread exit are resolved by the destructor. A thread that blocks
+    /// forever can hold back at most Slots superblocks' pending frees: O(P)
+    /// in total, within Hoard's O(U + P) bound.
+    class DeferredHelps {
+    public:
+      typedef BaseHoardManager<SuperblockType_> * baseHeapType;
+      enum { Slots = HOARD_EXP_DEFER_HELP };
+      void defer (baseHeapType owner) {
+	const auto i = _next;
+	_next = (i + 1 == Slots) ? 0 : i + 1;
+	resolve (i);
+	_owner[i] = owner;
+	_epoch[i] = owner->unlockEpoch();
+      }
+      ~DeferredHelps() {
+	for (unsigned int i = 0; i < (HOARD_EXP_DEFER_NOFLUSH ? 0u : (unsigned) Slots); i++) {
+	  resolve (i);
+	}
+      }
+    private:
+      void resolve (unsigned int i) {
+	auto prev = _owner[i];
+	if (prev) {
+	  _owner[i] = nullptr;
+	  if (prev->unlockEpoch() == _epoch[i]) {
+	    HOARD_COUNT(DeferredHelp);
+	    prev->help();
+	  }
+	}
+      }
+      baseHeapType _owner[Slots] = {};
+      uint64_t _epoch[Slots] = {};
+      unsigned int _next = 0;
+    };
+    static DeferredHelps & deferred() {
+      static thread_local DeferredHelps d;
+      return d;
+    }
+#endif
+
   public:
 
     enum { Alignment = Heap::Alignment };
@@ -129,12 +185,38 @@ namespace Hoard {
 
       assert (s->isValidSuperblock());
 
+#if HOARD_LOCKFREE_REMOTE
+      // Lock-free remote-free protocol: never waits (see HoardManager::unlock).
+      typedef BaseHoardManager<SuperblockType> * baseHeapType;
+      HOARD_COUNT(RemoteFreePush);
+      if (!s->pushRemoteFree (ptr)) {
+	return;    // already queued: its processor will drain our object
+      }
+      HOARD_COUNT(RemoteNotify);
+      // We own the queued flag: put s on its owner's notify list. A stale
+      // owner is fine -- that heap's processor forwards it.
+      auto owner = reinterpret_cast<baseHeapType>(s->getOwner());
+      assert (owner != nullptr);
+      owner->notifyPush (s);
+      // Dekker with unlock()'s re-check: either the holder sees our push,
+      // or our try_lock sees its release.
+      std::atomic_thread_fence (std::memory_order_seq_cst);
+#if HOARD_EXP_DEFER_HELP
+      // Defer the help to a later notify by this thread (see DeferredHelps).
+      deferred().defer (owner);
+#elif !HOARD_EXP_NO_HELP   // experiment only: loses progress for idle owners
+      owner->help();
+#endif
+#else
+
       // Fast path: try lock-free delayed free.
       // The owner thread will drain these during its next malloc.
       // Bounded to 1/4 of superblock capacity to preserve blowup bounds.
       if (s->tryPushDelayedFree(ptr)) {
+        HOARD_COUNT(RemoteFreeDelayed);
         return;
       }
+      HOARD_COUNT(RemoteFreeLocked);
 
       // Slow path: queue full, use locking protocol.
       // This is rare - only when many cross-thread frees happen faster
@@ -165,10 +247,12 @@ namespace Hoard {
 	  return;
 	}
 	owner->unlock();
+	HOARD_COUNT(RemoteFreeRetry);
 
 	// Sleep a little.
 	HL::Fred::yield();
       }
+#endif
     }
 
   private:

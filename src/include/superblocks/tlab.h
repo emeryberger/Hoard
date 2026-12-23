@@ -30,6 +30,7 @@
 #include "utility/cpp23compat.h"
 #include "hoard/hoardconstants.h"
 #include "hoard/sizeclasslut.h"
+#include "util/lockstats.h"
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -71,8 +72,9 @@ namespace Hoard {
     // it, but refill() adds up to T/8 bytes to an empty bin without looking
     // at the other bins. What holds, for every interleaving, is
     //     _localHeapBytes ≤ T + Σ_bins min(bin bytes, T/8) ≤ T · (1 + N/8)
-    // with N = 20 small-object bins: at most 3.5 × LocalHeapThreshold per
-    // thread (formal/lean/HoardFormal/TLAB.lean, tlab_bound). Still a
+    // with N cached size classes: N = 40 (HOARD_TLAB_MAX_OBJECT = 32KB) gives
+    // at most 6 × LocalHeapThreshold per thread, N = 20 (1KB) 3.5 × (formal/
+    // lean/HoardFormal/TLAB.lean, tlab_bound). Still a
     // per-thread constant, so Hoard's O(P) blowup term is unaffected.
     enum { InitialThreshold = 65536 };           // 64KB initial
     enum { MinThreshold = 16384 };               // 16KB minimum
@@ -84,20 +86,28 @@ namespace Hoard {
     /// never dereferences the (cold) superblock header. Defined up here so
     /// applyFree()'s signature (below) can name it.
     struct SbCacheEntry {
-      SuperblockType * sb;       ///< owning superblock (sentinel == empty)
+      /// Fast-path match key: the superblock address, with bit 0 set when the
+      /// superblock is REMOTE (owned by a heap other than our home heap).
+      /// Superblock addresses are SuperblockSize-aligned, so the fast path's
+      /// single compare `s == key` both finds the slot and rejects remote
+      /// entries. The empty key (see invalidCacheKey) is odd too.
+      uintptr_t        key;
+      /// ~(objectSize - 1) when `ptr & mask` normalizes exactly (power-of-two
+      /// object size and an object-size-aligned start), else 0.
+      uintptr_t        mask;
+      /// The TLAB bin this class's objects go to.
+      HL::SLList *     bin;
+      size_t           classSize;
       uintptr_t        start;
       size_t           objectSize;
-      size_t           classSize;
       size_t           magicMul;
       unsigned         magicShift;
-      int              sizeClass;
+      int16_t          sizeClass;
       bool             pow2;
-      bool             remote;   ///< owned by a heap other than our home heap
-      // Pad to a power of two so indexing _sbCache is a shift, not a multiply
-      // (keeps the single-superblock hit path as short as the old single
-      // entry). NOT alignas: over-aligning a type that ends up inside a
-      // placement-new'd heap singleton miscompiles on GCC/x86 (see CLAUDE.md).
-      char             _pad[14];
+      bool             remote;   ///< == (key & 1)
+      SuperblockType * sb() const {
+        return reinterpret_cast<SuperblockType *>(key & ~(uintptr_t) 1);
+      }
     };
     static_assert(sizeof(SbCacheEntry) == 64,
                   "SbCacheEntry must stay a 64-byte power-of-two for shift indexing");
@@ -148,7 +158,7 @@ namespace Hoard {
       // the other fields are read only after sb matches, i.e. after a full
       // populate has written them.
       for (unsigned i = 0; i < SbCacheWays; i++) {
-        _sbCache[i].sb = invalidCacheSentinel();
+        _sbCache[i].key = invalidCacheKey();
       }
       static_assert(gcd<Alignment, DesiredAlignment>::value == DesiredAlignment,
 		    "Alignment mismatch.");
@@ -166,12 +176,56 @@ namespace Hoard {
       return getSuperblock(ptr)->getSize (ptr);
     }
 
+    /// The malloc fast path alone: a bin hit, or nullptr. Contains no
+    /// calls, so a caller that tail-calls its slow path when this fails
+    /// needs no stack frame and no callee-saved registers. Any inlined call
+    /// on the path makes the compiler save all of them and build a frame on
+    /// EVERY malloc (GCC does not shrink-wrap it away): the pushes/pops and
+    /// frame setup were ~45% of malloc's cycles in a bulk-allocation loop.
+    TLAB_ALWAYS_INLINE void * tryMallocFast (size_t sz) {
+      if (HL_EXPECT_TRUE(sz <= LargestObject)) {
+      	auto c = tlabSizeClass(sz);
+      	auto * ptr = _localHeap(c).get();
+      	if (HL_EXPECT_TRUE(ptr != nullptr)) {
+      	  _localHeapBytes -= tlabClassSize(c);
+      	  return ptr;
+      	}
+      }
+      return nullptr;
+    }
+
+    /// The free fast path alone: true if ptr was a superblock-cache hit for
+    /// a home-owned object that fits in the TLAB (and was freed), false
+    /// otherwise, touching nothing. A hit PROVES ptr lies inside a valid
+    /// small-object superblock (the cache only ever holds those, and its
+    /// empty sentinel matches no address), so callers may skip their null,
+    /// init-buffer and over-aligned checks when this succeeds.
+    TLAB_ALWAYS_INLINE bool tryFreeFast (void * ptr) {
+      auto * s = getSuperblock (ptr);
+      SbCacheEntry & e = _sbCache[sbCacheIndex (s)];
+      // Read everything needed from the entry BEFORE storing into the freed
+      // object: that store may alias the entry as far as the compiler knows,
+      // and reloading after it cost a spilled register on every free.
+      const size_t newBytes = _localHeapBytes + e.classSize;
+      if (HL_EXPECT_TRUE((uintptr_t) s == e.key &&
+                         newBytes <= _adaptiveThreshold)) {
+        auto * bin = e.bin;
+        const uintptr_t mask = e.mask;
+        void * obj = HL_EXPECT_TRUE(mask != 0)
+          ? (void *) ((uintptr_t) ptr & mask)
+          : normalizeWith (e, ptr);
+        _localHeapBytes = newBytes;
+        bin->insert ((HL::SLList::Entry *) obj);
+        return true;
+      }
+      return false;
+    }
+
     TLAB_ALWAYS_INLINE void * malloc (size_t sz) {
       // Fast path: small object allocation from thread-local cache.
-      // This is the common case - most allocations are small and hit the TLAB.
+      // Everything that is not a bin hit is a TAIL CALL to mallocSlow (see
+      // tryMallocFast).
       if (HL_EXPECT_TRUE(sz <= LargestObject)) {
-        // Use lookup table for size class (faster than bsr instruction).
-        // LUT handles sizes 1-1024, which covers LargestSmallObject.
       	auto c = tlabSizeClass(sz);
       	auto * ptr = _localHeap(c).get();
       	if (HL_EXPECT_TRUE(ptr != nullptr)) {
@@ -182,9 +236,15 @@ namespace Hoard {
       	  assert ((size_t) ptr % Alignment == 0);
       	  return ptr;
       	}
+      }
+      return mallocSlow (sz);
+    }
+
+    NO_INLINE void * mallocSlow (size_t sz) {
+      if (HL_EXPECT_TRUE(sz <= LargestObject)) {
         // Refill the bin with a batch of objects under a single parent
         // heap lock acquisition, rather than paying a lock per object.
-        void * rptr = refill (c);
+        void * rptr = refill (tlabSizeClass(sz));
         if (HL_EXPECT_TRUE(rptr != nullptr)) {
           assert ((size_t) rptr % Alignment == 0);
           return rptr;
@@ -235,6 +295,19 @@ namespace Hoard {
     }
 
     TLAB_ALWAYS_INLINE void free (void * ptr) {
+      // Fast path: a hit in the superblock cache for a home-owned object
+      // that fits in the TLAB. Everything else is a TAIL CALL to freeSlow,
+      // for the same reason as malloc: an inlined call anywhere in free()
+      // made every free save all six callee-saved registers and build a
+      // 120-byte frame. (A foreign free now takes one extra jump to reach
+      // _parentHeap->free; a tail jump, not a call+return.)
+      if (HL_EXPECT_TRUE(tryFreeFast (ptr))) {
+        return;
+      }
+      freeSlow (ptr);
+    }
+
+    NO_INLINE void freeSlow (void * ptr) {
       auto * s = getSuperblock (ptr);
 
       // Direct-mapped cache indexed by superblock number. A hit needs one
@@ -248,7 +321,7 @@ namespace Hoard {
       // single-superblock recycle loop and a bounded scattered stream, is
       // actually taken -- so there is no mispredict penalty on the hot path.
       SbCacheEntry & e = _sbCache[sbCacheIndex (s)];
-      if (HL_EXPECT_TRUE(s == e.sb)) {
+      if (HL_EXPECT_TRUE(s == e.sb())) {
         applyFree (e, ptr);
         return;
       }
@@ -263,16 +336,18 @@ namespace Hoard {
       	if (HL_EXPECT_TRUE(sz <= LargestObject)) {
           // Use lookup table for size class (faster than bsr instruction).
       	  auto c = tlabSizeClass(sz);
-          e.sb = s;
-          e.sizeClass = c;
+          e.sizeClass = (int16_t) c;
+          e.bin = &_localHeap(c);
           e.classSize = tlabClassSize(c);
           e.start = (uintptr_t) s->getStart();
           e.objectSize = sz;
           e.pow2 = s->objectSizeIsPowerOfTwo();
+          e.mask = (e.pow2 && (e.start % sz) == 0) ? ~(uintptr_t) (sz - 1) : 0;
           e.magicMul = s->getMagicMul();
           e.magicShift = s->getMagicShift();
           e.remote = (reinterpret_cast<const void *>(s->getOwner())
                       != _myOwner);
+          e.key = (uintptr_t) s | (uintptr_t) e.remote;
           applyFree (e, ptr);
           return;
       	}
@@ -286,7 +361,7 @@ namespace Hoard {
     void clear() {
       // Invalidate every superblock cache slot.
       for (unsigned i = 0; i < SbCacheWays; i++) {
-        _sbCache[i].sb = invalidCacheSentinel();
+        _sbCache[i].key = invalidCacheKey();
       }
 
       // Free every object to the 'parent' heap.
@@ -316,13 +391,13 @@ namespace Hoard {
     ThreadLocalAllocationBuffer (const ThreadLocalAllocationBuffer&);
     ThreadLocalAllocationBuffer& operator=(const ThreadLocalAllocationBuffer&);
 
-    /// Sentinel for "no cached superblock". Deliberately NOT nullptr:
-    /// getSuperblock() of a garbage near-zero pointer yields nullptr,
-    /// which must not match the cache (the cached path performs no
-    /// validity check). The value 1 can never equal a real superblock
-    /// address (those are SuperblockSize-aligned).
-    static SuperblockType * invalidCacheSentinel() {
-      return reinterpret_cast<SuperblockType *>(uintptr_t(1));
+    /// Key for "no cached superblock". Odd, so the fast path's `s == key`
+    /// never matches it (superblocks are SuperblockSize-aligned), and its
+    /// sb() is 2, not nullptr: getSuperblock() of a garbage near-zero pointer
+    /// yields nullptr, which must not match the slow path's `s == e.sb()`
+    /// either (the cached path performs no validity check).
+    static constexpr uintptr_t invalidCacheKey() {
+      return 3;
     }
 
     /// Map a superblock to its cache slot. Superblocks are SuperblockSize-
@@ -403,6 +478,8 @@ namespace Hoard {
         return 0;
       }
       _localHeapBytes -= n * classSize;
+      HOARD_COUNT(TlabFlush);
+      HOARD_COUNTN(TlabFlushObjects, n);
       if (HL_EXPECT_TRUE(_homeHeap != nullptr)) {
         // Batch: one lock for the whole run of same-owner objects.
         _homeHeap->freeMany (objs, n);
@@ -442,6 +519,8 @@ namespace Hoard {
       }
       void * objs[MaxRefillBatch];
       size_t got = _homeHeap->mallocMany (classSize, objs, batch);
+      HOARD_COUNT(TlabRefill);
+      HOARD_COUNTN(TlabRefillObjects, got);
       if (HL_EXPECT_FALSE(got == 0)) {
         return nullptr;
       }

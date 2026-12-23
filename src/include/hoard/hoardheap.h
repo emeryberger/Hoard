@@ -65,6 +65,8 @@ using namespace HL;
 
 #include "thresholdsegheap.h"
 #include "geometricsizeclass.h"
+#include "../util/lockstats.h"
+#include "../util/tokenlock.h"
 
 // Note from Emery Berger: I plan to eventually eliminate the use of
 // the spin lock, since the right place to do locking is in an
@@ -91,7 +93,33 @@ typedef HL::SpinLockType TheLockType;
 
 namespace Hoard {
 
-  class MmapSource : public AlignedMmap<SUPERBLOCK_SIZE, TheLockType> {};
+  // Lock type per site. Identical to TheLockType unless HOARD_LOCK_STATS
+  // instruments them (util/lockstats.h).
+#if HOARD_LOCK_STATS
+  typedef lockstats::CountingLock<lockstats::PerThreadHeap>   PerThreadHeapLock;
+  typedef lockstats::CountingLock<lockstats::Superblock>      SuperblockLock;
+  typedef lockstats::CountingLock<lockstats::GlobalShard>     GlobalShardLock;
+  typedef lockstats::CountingLock<lockstats::SuperblockStore> SuperblockStoreLock;
+  typedef lockstats::CountingLock<lockstats::Mmap>            MmapLock;
+  typedef lockstats::CountingLock<lockstats::BigHeap>         BigHeapLock;
+#elif HOARD_LOCKFREE_REMOTE
+  // Heap locks must support try_lock (remote freers only ever try them).
+  typedef TokenLock   PerThreadHeapLock;
+  typedef TheLockType SuperblockLock;
+  typedef TokenLock   GlobalShardLock;
+  typedef TheLockType SuperblockStoreLock;
+  typedef TheLockType MmapLock;
+  typedef TheLockType BigHeapLock;
+#else
+  typedef TheLockType PerThreadHeapLock;
+  typedef TheLockType SuperblockLock;
+  typedef TheLockType GlobalShardLock;
+  typedef TheLockType SuperblockStoreLock;
+  typedef TheLockType MmapLock;
+  typedef TheLockType BigHeapLock;
+#endif
+
+  class MmapSource : public AlignedMmap<SUPERBLOCK_SIZE, MmapLock> {};
   
   //
   // There is just one "global" heap, shared by all of the per-process heaps.
@@ -100,7 +128,7 @@ namespace Hoard {
   // Use sharded global heap for better scalability
   // put() always goes to local shard (no contention)
   // get() tries local first, then steals with power-of-two choices
-  typedef ShardedGlobalHeap<SUPERBLOCK_SIZE, HoardSuperblockHeader, EMPTINESS_CLASSES, MmapSource, TheLockType>
+  typedef ShardedGlobalHeap<SUPERBLOCK_SIZE, HoardSuperblockHeader, EMPTINESS_CLASSES, MmapSource, GlobalShardLock>
   TheGlobalHeap;
   
   //
@@ -134,8 +162,27 @@ namespace Hoard {
       */
       const uint64_t U = u, A = a;
       const uint64_t K = (2 * SUPERBLOCK_SIZE) / objSize;
+#ifndef HOARD_EXP_THRESH
+#if HOARD_PAPER_THRESHOLD
+#define HOARD_EXP_THRESH 1
+#else
+#define HOARD_EXP_THRESH 0
+#endif
+#endif
+#if HOARD_EXP_THRESH == 1
+      // The paper's predicate: a heap keeps up to K objects' worth of
+      // slack per class, so a thread whose live set fits in fewer than two
+      // superblocks never bounces them through the global heap.
+      return (EMPTINESS_CLASSES * U < (EMPTINESS_CLASSES - 1) * A)
+	&& (U + K < A);
+#elif HOARD_EXP_THRESH == 2
+      // Experiment: half the paper's slack (one superblock's worth).
+      return (EMPTINESS_CLASSES * U < (EMPTINESS_CLASSES - 1) * A)
+	&& (U + K / 2 < A);
+#else
       return (EMPTINESS_CLASSES * U < (EMPTINESS_CLASSES - 1) * A)
 	&& ((A < K) || (U < A - K));
+#endif
     }
   };
   
@@ -143,25 +190,25 @@ namespace Hoard {
   class SmallHeap;
   
   //  typedef Hoard::HoardSuperblockHeader<TheLockType, SUPERBLOCK_SIZE, SmallHeap> HSHeader;
-  typedef HoardSuperblock<TheLockType, SUPERBLOCK_SIZE, SmallHeap, Hoard::HoardSuperblockHeader> SmallSuperblockType;
+  typedef HoardSuperblock<SuperblockLock, SUPERBLOCK_SIZE, SmallHeap, Hoard::HoardSuperblockHeader> SmallSuperblockType;
 
   //
   // The heap that manages small objects.
   //
   class SmallHeap : 
     public ConformantHeap<
-    HoardManager<AlignedSuperblockHeap<TheLockType, SUPERBLOCK_SIZE, MmapSource>,
+    HoardManager<AlignedSuperblockHeap<SuperblockStoreLock, SUPERBLOCK_SIZE, MmapSource>,
 		 TheGlobalHeap,
 		 SmallSuperblockType,
 		 EMPTINESS_CLASSES,
-		 TheLockType,
+		 PerThreadHeapLock,
 		 hoardThresholdFunctionClass,
 		 SmallHeap> > 
   {};
 
   class BigHeap;
 
-  typedef HoardSuperblock<TheLockType,
+  typedef HoardSuperblock<SuperblockLock,
 			  SUPERBLOCK_SIZE,
 			  BigHeap,
 			  Hoard::HoardSuperblockHeader>
@@ -189,7 +236,7 @@ namespace Hoard {
 					    SUPERBLOCK_SIZE,
 					    MmapSource> {};
 
-  typedef HL::ThreadHeap<64, HL::LockedHeap<TheLockType,
+  typedef HL::ThreadHeap<64, HL::LockedHeap<BigHeapLock,
 					    ThresholdSegHeap<25,      // % waste
 							     1048576, // at least 1MB in any heap
 							     80,      // num size classes

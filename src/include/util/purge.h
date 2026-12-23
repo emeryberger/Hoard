@@ -46,6 +46,17 @@
   #include <errno.h>
 #endif
 
+// Linux: purge with MADV_DONTNEED rather than MADV_FREE. MADV_FREE moves
+// every page onto the lazy-free LRU under the per-node lruvec lock (and
+// splits huge pages); with many threads freeing at once that lock was 56%
+// of kernel time in linux-scalability (sys 5.9s vs 1.6s with DONTNEED).
+// DONTNEED also drops RSS immediately, which MADV_FREE does not until
+// memory pressure. Its cost is a zero-fill refault on reuse, which the
+// retain cache (shardedglobalheap.h) absorbs for churn within budget.
+#ifndef HOARD_PURGE_DONTNEED
+#define HOARD_PURGE_DONTNEED 1
+#endif
+
 namespace Hoard {
 
   // Page size (cached). Cheap to call repeatedly; the result is constant.
@@ -102,7 +113,7 @@ namespace Hoard {
     return madvise(a, span, MADV_FREE) == 0;
 #else
     // Linux: prefer MADV_FREE; fall back to MADV_DONTNEED on old kernels.
-  #ifdef MADV_FREE
+  #if defined(MADV_FREE) && !HOARD_PURGE_DONTNEED
     if (madvise(a, span, MADV_FREE) == 0) return true;
     if (errno != EINVAL) return false;
   #endif

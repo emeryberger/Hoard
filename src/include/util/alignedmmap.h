@@ -22,6 +22,7 @@
 #ifndef HOARD_ALIGNEDMMAP_H
 #define HOARD_ALIGNEDMMAP_H
 
+#include <cstdlib>
 #include <unordered_map>
 
 #include "heaplayers.h"
@@ -29,6 +30,26 @@
 #include "ownershipmap.h"
 
 #define TRACK_SIZE 0
+
+#ifndef HOARD_USE_THP
+#define HOARD_USE_THP 1
+#endif
+
+// Whether the shared superblock arena is ALWAYS marked MADV_HUGEPAGE
+// (Linux); otherwise only with HOARD_THP=1 at run time. See arenaWantsThp.
+#ifndef HOARD_ARENA_THP
+#define HOARD_ARENA_THP 0
+#endif
+
+// Address-space reservation from which never-freed superblock chunks are
+// carved (0 = one mmap per chunk). 1GB on 64-bit Linux.
+#ifndef HOARD_ARENA_SIZE
+#if defined(__linux__) && (__SIZEOF_POINTER__ == 8)
+#define HOARD_ARENA_SIZE (1UL << 30)
+#else
+#define HOARD_ARENA_SIZE 0
+#endif
+#endif
 
 using namespace std;
 using namespace HL;
@@ -56,6 +77,9 @@ namespace Hoard {
     {}
 
     enum { Alignment = Alignment_ };
+    enum : size_t { HugePageSize = (2UL * 1024 * 1024 > Alignment_) ? 2UL * 1024 * 1024 : Alignment_ };
+    /// Arena reservations are huge-page aligned so THP can back them.
+    enum : size_t { ArenaAlign = HugePageSize };
 
     void clear() {
       // NOP: this heap never holds any memory.
@@ -70,6 +94,16 @@ namespace Hoard {
       // tail is virtual address space only: it is never touched, so it
       // consumes no physical memory.
       sz = HL::align<Alignment>(HL::align<HL::MmapWrapper::Size>(sz));
+
+#if defined(__linux__) && defined(MADV_HUGEPAGE) && HOARD_USE_THP
+      // Large regions (big objects): 2MB-align and allow transparent huge
+      // pages. A single object owns the whole region, so huge pages cannot
+      // inflate RSS beyond what it touches at 2MB granularity; a 40MB array
+      // otherwise costs 10K page faults to touch.
+      if (sz >= HugePageSize) {
+	return mapAligned<HugePageSize> (sz);
+      }
+#endif
 
       // If the memory is already suitably aligned, just track size requests.
       if ((size_t) HL::MmapWrapper::Alignment % (size_t) Alignment == 0) {
@@ -145,7 +179,145 @@ namespace Hoard {
     }
 #endif
 
+    /// Map sz bytes whose START is ChunkAlign-aligned (ChunkAlign a
+    /// multiple of Alignment) and, on Linux, mark the region MADV_HUGEPAGE
+    /// so transparent huge pages can back it. The length is rounded exactly
+    /// as malloc rounds it, so free(ptr, sz) unmaps exactly this region.
+    template <size_t ChunkAlign>
+    void * mapAligned (size_t sz, bool huge = true) {
+      static_assert (ChunkAlign % Alignment == 0, "chunk alignment must be a multiple of Alignment");
+      sz = HL::align<Alignment>(HL::align<HL::MmapWrapper::Size>(sz));
+#if defined(_WIN32)
+      return malloc (sz);
+#else
+      char * ptr = (char *) HL::MmapWrapper::map (sz + ChunkAlign);
+      if (ptr == nullptr) {
+	return nullptr;
+      }
+      char * newptr = (char *) HL::align<ChunkAlign>((size_t) ptr);
+      const size_t prolog = (size_t) newptr - (size_t) ptr;
+      if (prolog > 0) {
+	HL::MmapWrapper::unmap (ptr, prolog);
+      }
+      const size_t epilog = ChunkAlign - prolog;
+      if (epilog > 0) {
+	HL::MmapWrapper::unmap (newptr + sz, epilog);
+      }
+#if defined(__linux__) && defined(MADV_HUGEPAGE) && HOARD_USE_THP
+      if (huge) {
+	madvise (newptr, sz, MADV_HUGEPAGE);
+      }
+#else
+      (void) huge;
+#endif
+      OwnershipMap<Alignment>::set (newptr, sz);
+      return newptr;
+#endif
+    }
+
+    /// A ChunkAlign-aligned chunk of sz bytes that is NEVER freed
+    /// (SuperblockStore keeps its superblocks forever and purges them
+    /// instead). Chunks are carved by bumping a pointer through large
+    /// address-space reservations (HOARD_ARENA_SIZE), so growing the heap
+    /// usually costs no system call at all. Every mmap/munmap takes the
+    /// process-wide mmap lock for WRITING, which stalls every concurrent
+    /// page fault and madvise: with one mmap + two trimming munmaps per
+    /// 2MB chunk, linux-scalability at 50 threads spent half its wall time
+    /// blocked (5K voluntary context switches vs mimalloc's 400). Untouched
+    /// reserved space costs no memory (MAP_NORESERVE-style anonymous
+    /// memory is only committed on first touch).
+    template <size_t ChunkAlign>
+    void * mallocChunk (size_t sz, bool huge) {
+#if defined(_WIN32) || !HOARD_ARENA_SIZE
+      (void) huge;
+      if constexpr (ChunkAlign == Alignment) {
+	return malloc (sz);   // the usual map-and-hope-it's-aligned path
+      } else {
+	return mapAligned<ChunkAlign> (sz, false);
+      }
+#else
+      static_assert (HOARD_ARENA_SIZE % ChunkAlign == 0, "arena must be a whole number of chunks");
+      static_assert (ArenaAlign % ChunkAlign == 0, "arena alignment must be a multiple of the chunk alignment");
+      sz = HL::align<ChunkAlign>(sz);
+      if (sz > (size_t) HOARD_ARENA_SIZE / 4) {
+	return mapAligned<ChunkAlign> (sz, huge);
+      }
+      _arenaLock.lock();
+      if ((size_t) (_arenaEnd - _arenaCur) < sz) {
+	// (Reserved without MADV_HUGEPAGE; chunks are marked individually.)
+	// Abandon the tail of the old arena (it stays reserved, untouched,
+	// and unregistered) and reserve a new one.
+	// The whole arena is marked once (one VMA, never split), and only
+	// when asked (see arenaWantsThp).
+	char * a = (char *) mapAlignedReserve<ArenaAlign> (HOARD_ARENA_SIZE, arenaWantsThp());
+	if (a == nullptr) {
+	  _arenaLock.unlock();
+	  return mapAligned<ChunkAlign> (sz, huge);
+	}
+	_arenaCur = a;
+	_arenaEnd = a + HOARD_ARENA_SIZE;
+      }
+      char * p = _arenaCur;
+      _arenaCur += sz;
+      _arenaLock.unlock();
+      // Register ownership only for the carved part, so xxowns() never
+      // claims reserved-but-unused space.
+      OwnershipMap<Alignment>::set (p, sz);
+      (void) huge;
+      return p;
+#endif
+    }
+
   private:
+
+#if !defined(_WIN32)
+    /// Like mapAligned, but without registering ownership.
+    template <size_t ChunkAlign>
+    void * mapAlignedReserve (size_t sz, bool huge) {
+      char * ptr = (char *) HL::MmapWrapper::map (sz + ChunkAlign);
+      if (ptr == nullptr) {
+	return nullptr;
+      }
+      char * newptr = (char *) HL::align<ChunkAlign>((size_t) ptr);
+      const size_t prolog = (size_t) newptr - (size_t) ptr;
+      if (prolog > 0) {
+	HL::MmapWrapper::unmap (ptr, prolog);
+      }
+      const size_t epilog = ChunkAlign - prolog;
+      if (epilog > 0) {
+	HL::MmapWrapper::unmap (newptr + sz, epilog);
+      }
+#if defined(__linux__) && defined(MADV_HUGEPAGE) && HOARD_USE_THP
+      if (huge) {
+	madvise (newptr, sz, MADV_HUGEPAGE);
+      }
+#else
+      (void) huge;
+#endif
+      return newptr;
+    }
+
+    /// Back the superblock arena with transparent huge pages? Off unless
+    /// HOARD_THP=1. Huge pages make a sparsely used superblock resident 2MB
+    /// at a time, and Hoard keeps one superblock per size class per heap,
+    /// many of them sparse: measured peak RSS mstress 140MB -> 577MB,
+    /// alloc_test 70MB -> 328MB, larson (16-4096B) 539MB -> 971MB. Dense
+    /// bulk workloads gain (linux-scalability at 50 threads 0.21s -> 0.14s),
+    /// hence the opt-in. Large objects (>= 2MB) always get huge pages: a
+    /// single object owns the region. Called under _arenaLock.
+    bool arenaWantsThp() {
+      if (_thpMode < 0) {
+	const char * e = getenv ("HOARD_THP");
+	_thpMode = (HOARD_ARENA_THP || (e && e[0] == '1' && e[1] == '\0')) ? 1 : 0;
+      }
+      return _thpMode == 1;
+    }
+
+    HL::SpinLockType _arenaLock;
+    int _thpMode = -1;
+    char * _arenaCur = nullptr;
+    char * _arenaEnd = nullptr;
+#endif
 
     void * slowMap (size_t sz) {
 
@@ -262,6 +434,11 @@ namespace Hoard {
 	    class LockType>
   class AlignedMmap :
     public ExactlyOneHeap<AlignedMmapInstance<Alignment_> > {
+  public:
+    template <size_t ChunkAlign>
+    inline void * mallocChunk (size_t sz, bool huge) {
+      return (*this)().template mallocChunk<ChunkAlign> (sz, huge);
+    }
     // No lock. AlignedMmapInstance keeps no state of its own (TRACK_SIZE is
     // off): every call is mmap/munmap plus atomic updates to the ownership
     // bitmap, which clears a range's bits BEFORE unmapping it, so a range can

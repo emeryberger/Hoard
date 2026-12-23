@@ -29,6 +29,13 @@ jobs:
           # The shipped (pre-fix) push must still be caught:
           $J -config MCHoardLocking_ShippedPush.cfg MCHoardLocking.tla | tee shipped.log || true
           grep -q "Invariant DelayedBound is violated" shipped.log
+          # Lock-free remote-free protocol (HOARD_LOCKFREE_REMOTE): liveness.
+          # The 3-thread safety configs (55M states) run off CI; see formal/README.md.
+          $J -config MCHoardDelegation_Live.cfg MCHoardDelegation.tla | tee deleg.log
+          grep -q "No error has been found" deleg.log
+          # Deferred help (HOARD_EXP_DEFER_HELP), 2 threads, Slots = 1: ~1M states.
+          $J -config MCHoardDelegation_DeferSmall.cfg MCHoardDelegation.tla | tee defer.log
+          grep -q "No error has been found" defer.log
 
   build-linux:
     runs-on: ubuntu-latest
@@ -59,7 +66,7 @@ jobs:
           cmake -B tests/whitebox/build -S tests/whitebox -DCMAKE_BUILD_TYPE=Debug \
             -DHEAP_LAYERS_DIR=$PWD/build/_deps/heap-layers-src
           cmake --build tests/whitebox/build -j$(nproc)
-          for t in statsdrift threshold delayedcap; do tests/whitebox/build/$t; done
+          for t in statsdrift threshold delayedcap remoteprompt; do tests/whitebox/build/$t; done
 
       - name: Build benchmarks
         run: |
