@@ -116,13 +116,26 @@ namespace Hoard {
 				 size_t objSize)
     {
       /*
-	Returns 1 iff we've crossed the emptiness threshold:
-	
-	U < A - 2S   &&   U < EMPTINESS_CLASSES-1/EMPTINESS_CLASSES * A
-	
+	Returns true iff we've crossed the emptiness threshold:
+	  U < (EMPTINESS_CLASSES-1)/EMPTINESS_CLASSES * A
+	    &&  (A < K  ||  U < A - K),        K = 2S / objSize.
+
+	This is the predicate Hoard has always computed, made explicit and
+	overflow-free (formal/lean/HoardFormal/Threshold.lean):
+	- The products are taken in 64 bits. They used to be unsigned int,
+	  which wraps once a heap holds 2^29 objects of one class (8GB of
+	  16-byte objects), making a nearly full heap look nearly empty.
+	- "A < K ||" used to be implicit: A - K was an unsigned 64-bit
+	  subtraction that wraps to ~2^64 when A < K, so the slack test always
+	  passed. The paper's predicate omits it (a heap may keep K objects'
+	  worth of slack per class); this one releases more eagerly. Both
+	  satisfy the per-heap bound 7A <= 8U + 7K that Hoard's blowup proof
+	  needs.
       */
-      auto r = ((EMPTINESS_CLASSES * u) < ((EMPTINESS_CLASSES-1) * a)) && ((u < a - (2 * SUPERBLOCK_SIZE) / objSize));
-      return r;
+      const uint64_t U = u, A = a;
+      const uint64_t K = (2 * SUPERBLOCK_SIZE) / objSize;
+      return (EMPTINESS_CLASSES * U < (EMPTINESS_CLASSES - 1) * A)
+	&& ((A < K) || (U < A - K));
     }
   };
   

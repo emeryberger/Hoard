@@ -66,8 +66,14 @@ namespace Hoard {
     // of LocalHeapThreshold. This reduces memory for low-allocation threads
     // while allowing high-throughput threads to grow their cache.
     //
-    // Blowup preservation: _adaptiveThreshold ≤ LocalHeapThreshold always,
-    // so total TLAB memory never exceeds the original O(1) bound.
+    // Blowup preservation: _adaptiveThreshold ≤ LocalHeapThreshold always.
+    // _localHeapBytes itself is NOT bounded by the threshold: free() checks
+    // it, but refill() adds up to T/8 bytes to an empty bin without looking
+    // at the other bins. What holds, for every interleaving, is
+    //     _localHeapBytes ≤ T + Σ_bins min(bin bytes, T/8) ≤ T · (1 + N/8)
+    // with N = 20 small-object bins: at most 3.5 × LocalHeapThreshold per
+    // thread (formal/lean/HoardFormal/TLAB.lean, tlab_bound). Still a
+    // per-thread constant, so Hoard's O(P) blowup term is unaffected.
     enum { InitialThreshold = 65536 };           // 64KB initial
     enum { MinThreshold = 16384 };               // 16KB minimum
     enum { GrowthFactor = 2 };                   // Double when TLAB fills
@@ -362,10 +368,9 @@ namespace Hoard {
     /// parent heap one at a time -- the dominant cost of any bulk workload.
     ///
     /// Blowup preservation: flushing only ever REMOVES objects from the
-    /// TLAB, so _localHeapBytes <= _adaptiveThreshold <= LocalHeapThreshold
-    /// still holds. The caller flushes before inserting, and each flush frees
-    /// at least one object of the class it is about to insert, so the
-    /// threshold is never exceeded.
+    /// TLAB: the caller flushes before inserting, and each flush frees at
+    /// least one object of the class it is about to insert, so the free
+    /// path never raises _localHeapBytes (see the bound at the top).
     /// Cold path of free(): the object is either foreign, or the TLAB is at
     /// capacity. Deliberately NOT inlined into free(): it runs rarely (never
     /// at all for a workload whose live set fits in the TLAB), and inlining
@@ -414,10 +419,10 @@ namespace Hoard {
     /// Refill an empty bin with a batch of objects fetched under one
     /// parent-heap lock acquisition; return one of them.
     ///
-    /// Blowup preservation: the prefetched objects live in the TLAB and
-    /// are bounded by the same _adaptiveThreshold ≤ LocalHeapThreshold
-    /// accounting as objects cached by free(), so the O(1)-per-thread
-    /// bound on TLAB memory is unchanged.
+    /// Blowup preservation: a refill adds at most T/8 bytes, and only to an
+    /// EMPTY bin, without checking headroom. So refills can carry the TLAB
+    /// past T, but only by T/8 per bin: the O(1)-per-thread bound is
+    /// T · (1 + N/8), not T (see the bound at the top).
     NO_INLINE void * refill (int c) {
       maybeGrowThreshold();
       const size_t classSize = tlabClassSize (c);

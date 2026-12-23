@@ -185,10 +185,10 @@ namespace Hoard {
       u--;
       stats.setInUse (u);
 
-      // Free up a superblock if we've crossed the emptiness threshold.
+      // Free up superblocks if we've crossed the emptiness threshold.
       // This is rare - mark it as unlikely to help the fast path.
       if (HL_EXPECT_FALSE(thresholdFunctionClass::function (u, a, sz))) {
-	slowPathFree (binIndex, u, a);
+	slowPathFree (binIndex);
       }
     }
 
@@ -242,11 +242,27 @@ namespace Hoard {
       u -= (unsigned int) n;
       stats.setInUse (u);
 
-      // And one emptiness-threshold test.
+      // And one emptiness-threshold test. A batch can drop u by up to 64
+      // objects at once, more than one released superblock may make up
+      // for; slowPathFree loops until the heap is back above the threshold.
       if (HL_EXPECT_FALSE(thresholdFunctionClass::function (u, a, sz))) {
-	slowPathFree (binIndex, u, a);
+	slowPathFree (binIndex);
       }
     }
+
+    /// Diagnostic hook (white-box tests, formal-model conformance): the
+    /// in-use and allocated object counts this heap records for sz's class.
+    void getStats (size_t sz, unsigned int & inUse, unsigned int & allocated) {
+      const auto binIndex = binType::getSizeClass (sz);
+      inUse = _stats(binIndex).getInUse();
+      allocated = _stats(binIndex).getAllocated();
+    }
+
+    /// Size-class index (bin) of a request size, and the number of bins
+    /// (used by ShardedGlobalHeap's per-shard availability hints).
+    static int sizeClassOf (size_t sz) { return binType::getSizeClass (sz); }
+    enum { NumSizeClasses = HL::bins<typename SuperblockType_::Header,
+				     sizeof(SuperblockType_)>::NUM_BINS };
 
     INLINE void lock() {
       _theLock.lock();
@@ -285,31 +301,38 @@ namespace Hoard {
     /// How many bins do we need to maintain?
     enum { NumBins = binType::NUM_BINS };
 
-    NO_INLINE void slowPathFree (int binIndex, unsigned int u, unsigned int a) {
-      // We've crossed the threshold.
-      // Remove a superblock and give it to the 'parent heap.'
+    /// The emptiness threshold has been crossed: give superblocks to the
+    /// parent heap until it no longer is.
+    ///
+    /// This is what makes Hoard's per-heap invariant hold after every free
+    /// (7a <= 8u + 7K; formal/lean/HoardFormal/HeapBound.lean; the owner's
+    /// refill drain in getObject is the one untested decrement, see there).
+    /// It must loop: a single release is not enough after a batch free
+    /// (freeMany drops u by up to 64), or when
+    /// the superblock given away is the nearly-full current one. The loop
+    /// terminates: each iteration removes a superblock, and an empty heap
+    /// (a == 0) is never below the threshold.
+    NO_INLINE void slowPathFree (int binIndex) {
       Check<HoardManager, sanityCheck> check (this);
-    
-      //	printf ("HoardManager: this = %x, getting a superblock\n", this);
-    
-      SuperblockType * sb = _otherBins(binIndex).get ();
-    
-      // We should always get one.
-      assert (sb);
-      if (sb) {
-
-	auto sz = binType::getClassSize (binIndex);
+      const auto sz = binType::getClassSize (binIndex);
+      for (;;) {
 	auto& stats = _stats(binIndex);
-	auto totalObjects = sb->getTotalObjects();
-	stats.setInUse (u - (totalObjects - sb->getObjectsFree()));
-	stats.setAllocated (a - totalObjects);
-
-	// Give it to the parent heap.
+	if (!thresholdFunctionClass::function (stats.getInUse(),
+					       stats.getAllocated(), sz)) {
+	  return;
+	}
+	SuperblockType * sb = _otherBins(binIndex).get ();
+	// Crossing the threshold implies a > 0, so there is always one.
+	assert (sb);
+	if (!sb) {
+	  return;
+	}
+	decStatsSuperblock (sb, binIndex);
+	// Give it to the 'parent heap.'
 	///////// NOTE: We change the superblock type here!
 	///////// THIS HAD BETTER BE SAFE!
 	_ph.put (reinterpret_cast<typename ParentHeap::SuperblockType *>(sb), sz);
 	assert (sb->isValidSuperblock());
-
       }
     }
 
@@ -391,17 +414,30 @@ namespace Hoard {
       // mutations on owned superblocks are serialized by this heap's
       // lock, which our caller holds (the locked cross-thread free
       // path takes it too before touching the freelist).
+      unsigned int drained = 0;
       if (HL_EXPECT_FALSE(_otherBins(binIndex).hasDelayedFrees())) {
-	auto drained = _otherBins(binIndex).drainDelayedFrees();
-	auto& stats = _stats(binIndex);
-	stats.setInUse (stats.getInUse() - drained);
+	drained = _otherBins(binIndex).drainDelayedFrees();
       }
       void * ptr = _otherBins(binIndex).malloc (sz);
-      if (ptr) {
-	// We got one. Update stats.
-	auto u = _stats(binIndex).getInUse();
-	_stats(binIndex).setInUse (u+1);
-      }
+      // malloc's slow path may install (and drain) another superblock;
+      // every drained object leaves the in-use count.
+      drained += _otherBins(binIndex).takeDrained();
+      auto& stats = _stats(binIndex);
+      stats.setInUse (stats.getInUse() - drained + (ptr ? 1 : 0));
+      // No emptiness test here, although the drain lowers u. Every object
+      // drained here sits in the CURRENT superblock (the getObject drain is
+      // of _current; the slow path drains only the superblock it installs,
+      // after putting away full ones), and this heap is about to allocate
+      // from exactly those objects. So the unchecked slack is at most the
+      // free slots of one superblock per class, which the blowup proof
+      // charges explicitly (formal/lean/HoardFormal/HeapBound.lean:
+      // 7a <= 8u + 7K + 15c instead of 7(K + c)); every other decrement of u
+      // is still tested. Testing here made the heap give away the very
+      // superblock it was refilling from, then fetch it straight back: with
+      // honest accounting, a consumer thread that drains remote frees
+      // ping-ponged superblocks through the global heap on almost every
+      // refill (rptest at 64 threads went from 25 s to 249 s while the
+      // global-heap shards were also collapsed).
       return ptr;
     }
 

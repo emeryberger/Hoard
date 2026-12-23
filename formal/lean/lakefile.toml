@@ -1,0 +1,8 @@
+name = "hoard-formal"
+defaultTargets = ["HoardFormal"]
+
+# Core Lean only (no Mathlib): every arithmetic step is discharged by
+# `omega` / `decide`, so the project builds in seconds from a bare toolchain.
+
+[[lean_lib]]
+name = "HoardFormal"

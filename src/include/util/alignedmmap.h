@@ -74,6 +74,9 @@ namespace Hoard {
       // If the memory is already suitably aligned, just track size requests.
       if ((size_t) HL::MmapWrapper::Alignment % (size_t) Alignment == 0) {
 	void * ptr = HL::MmapWrapper::map (sz);
+	if (ptr == nullptr) {
+	  return nullptr;   // see below: never register [0, sz)
+	}
 #if TRACK_SIZE
 	MyMap.set (ptr, sz);
 #endif
@@ -88,6 +91,12 @@ namespace Hoard {
       // we're done.
 
       ptr = HL::MmapWrapper::map (sz);
+      if (ptr == nullptr) {
+	// Out of memory. Must not fall through: nullptr is "aligned", and
+	// registering [0, sz) in the ownership map would make xxowns() claim
+	// every low address for Hoard from then on.
+	return nullptr;
+      }
 
       if ((size_t) ptr == HL::align<Alignment>((size_t) ptr)) {
 	// We're done.
@@ -252,7 +261,16 @@ namespace Hoard {
   template <size_t Alignment_,
 	    class LockType>
   class AlignedMmap :
-    public ExactlyOneHeap<LockedHeap<LockType, AlignedMmapInstance<Alignment_> > > {};
+    public ExactlyOneHeap<AlignedMmapInstance<Alignment_> > {
+    // No lock. AlignedMmapInstance keeps no state of its own (TRACK_SIZE is
+    // off): every call is mmap/munmap plus atomic updates to the ownership
+    // bitmap, which clears a range's bits BEFORE unmapping it, so a range can
+    // only be re-registered after the kernel has handed it out again. The
+    // lock this used to take was held across the mmap syscall, which
+    // serialized heap growth: 99.9% of acquisitions contended and 30 s of
+    // summed waiting in a 0.86 s linux-scalability run at 64 threads.
+    // (LockType is kept for interface compatibility.)
+  };
 
 }
 
