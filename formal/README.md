@@ -45,7 +45,7 @@ for t in statsdrift threshold delayedcap; do build-wb/$t; done
 | Program-level blowup: `4a ≤ 8(live + TLAB) + 7K + 15c` for every size class, charging delayed-queue objects as waste | `program_bound_classes` | holds |
 | Hoard's theorem, P heaps + global heap: memory ever mapped `7c·M ≤ 8·U_max + P(7K + 15c)` | `system_bound` | holds |
 | Threshold predicate evaluated without overflow | `Threshold.lean` `shipped_overflow` | shipped: **wraps at 2^29 objects** |
-| TLAB capacity: `bytes ≤ T(1 + N/8)`, i.e. ≤ 56MB per thread at the 16MB cap | `TLAB.lean` `tlab_bound_hoard` | holds; the documented `bytes ≤ T` is false (`refill_exceeds`) |
+| TLAB capacity: `bytes ≤ T(1 + N/8)`, i.e. ≤ 96MB per thread at the 16MB cap with all N = 40 classes cached (56MB with N = 20) | `TLAB.lean` `tlab_bound_hoard` | holds; the documented `bytes ≤ T` is false (`refill_exceeds`) |
 | Size-class table: 40 classes, all 16-aligned, ≥ 7 objects per superblock, delayed cap ≤ 3/8 of a superblock | `SizeClasses.lean` | holds (by `decide`) |
 
 ## Bugs found (all fixed on this branch)
@@ -66,11 +66,14 @@ for t in statsdrift threshold delayedcap; do build-wb/$t; done
    with no test at all. And the superblock given away can be the nearly-full current
    one. Any of these can leave the heap below the threshold indefinitely. Fix:
    `slowPathFree` loops while the threshold is crossed (it terminates, because an
-   empty heap is never below it). The owner's refill drain in `getObject` is the one
-   decrement left untested, on purpose: testing it made a heap give away the
-   superblock it was refilling from and fetch it straight back (see "Superblock
-   ping-pong" below). Its slack is confined to the current superblock, and
-   `HeapBound.lean` charges it explicitly (`+8c`).
+   empty heap is never below it), and `getObject` runs the test after the owner's
+   refill drain too. An earlier revision left that one drain untested, because
+   testing it made a heap give away the superblock it was refilling from and fetch
+   it straight back (see "Superblock ping-pong" below). With real sharding (bug 8)
+   the test costs nothing measurable (rptest at 16/64 threads: 2.6/6.7 s with or
+   without it), so it was restored. `HeapBound.lean` still models the untested drain
+   (`drainCur`, charged `+8c`); that model is a superset of the code's behaviours,
+   so its bound holds for the code.
 4. **32-bit overflow in the threshold** (`hoardThresholdFunctionClass`). `8*u` and `7*a`
    were `unsigned int`, so they wrap once a heap holds 2^29 objects of one class
    (8 GiB of 16-byte objects), and a nearly full heap looks nearly empty. Fix: 64-bit
@@ -84,7 +87,8 @@ for t in statsdrift threshold delayedcap; do build-wb/$t; done
    bitmap, so `xxowns()` claimed low addresses forever. Fix: check for null first.
 7. **Wrong TLAB bound in the documentation** (`tlab.h`). `_localHeapBytes ≤ _adaptiveThreshold` does
    not hold, because refill adds up to T/8 to an empty bin without checking headroom. The
-   true bound, now proved and documented, is 3.5 × T.
+   true bound, now proved and documented, is T(1 + N/8): 3.5 × T with the 20 classes up
+   to 1KB, 6 × T now that all 40 classes are cached (`HOARD_TLAB_MAX_OBJECT`).
 
 8. **Global-heap shards collapsed** (`shardedglobalheap.h`). The shard was
    `getThreadId() % 64`, and `getThreadId()` is `pthread_self() >> 12`. Thread
@@ -108,7 +112,9 @@ post-drain test (the first version of fix 3) then gave away the superblock it wa
 refilling from, only to fetch it straight back on the next refill. With the shards
 collapsed (bug 8) every such round trip contended on one lock. The fix has two
 parts: no test after the owner's refill drain (the `getObject` change above; the
-blowup proof now charges one superblock per class for it), and real sharding.
+blowup proof now charges one superblock per class for it), and real sharding. Real
+sharding turned out to be sufficient on its own, and the post-drain test was later
+restored (fix 3 above).
 Bisection on a 192-core Linux host (rptest, 32 threads, 5 runs): main branch 8–10s,
 earlier revision 21–43s, with the shard fix 10–11s.
 
@@ -139,3 +145,49 @@ predicate is a policy and performance choice, separate from these fixes.
   superblocks' own). It does not model cross-class reuse of empty superblocks,
   which Hoard does not do; its bound is per class, and purge-on-empty is what bounds RSS
   across classes.
+
+## Lock-free remote frees (`tla/HoardDelegation.tla`, `-DHOARD_LOCKFREE_REMOTE=1`)
+
+A model of the opt-in protocol in `RedirectFree::free`, `HoardManager::unlock` / `processNotify` and `HoardSuperblockHeader::pushRemoteFree`. A remote free never waits for a lock:
+
+1. It pushes the object onto its superblock's lock-free list.
+2. Once at least `T` frees are pending (or the superblock would become empty), the freer that wins the superblock's flag CAS pushes the superblock onto its owner heap's lock-free notify list.
+3. That freer then *tries* to take the owner's lock. If it gets it, it processes the list and releases.
+
+Every release of every heap lock, per-thread and global shard alike, runs the same procedure: process the list, release, help the heaps it forwarded entries to (try-lock only), then re-check the list. The re-check closes the lost-wakeup window. Only a heap's own users ever wait for its lock.
+
+**Deferred help** (`-DHOARD_EXP_DEFER_HELP=<slots>`). Step 3 is a remote lock acquisition on most notifies when the owner is busy, and a busy owner's own next release would do the work anyway. So the freer instead records the owner's *unlock epoch*, which every release bumps under the lock before its release fence, in one of `Slots` per-thread slots. When that slot is reused (`Slots` notifies later), or at thread exit, the freer helps only if the epoch has not moved. If it has moved, some release began after the push, and that release's re-check saw it (the same Dekker argument as a failed try-lock). A thread that blocks forever can hold back at most `Slots` superblocks. The model gives each thread a set of deferrals `[h, s, moved]`; every release of `h` sets `moved`.
+
+Properties checked:
+- `Prompt`: once every thread is idle, every superblock has fewer than `T` unprocessed remote frees. The reverted unbounded queue (d738f62) lacked this.
+- `RaceFree`: a superblock's freelist is mutated only by the holder of its owner heap's lock, one thread at a time.
+- `OneList`: a superblock is never on two notify lists at once. The link is intrusive, so a double push would corrupt it.
+- `WaitOrder`: threads only wait for their home heap's lock while holding nothing, or for a global shard's lock while not holding it, and a global-shard holder never waits. So there is no deadlock.
+- `TokensMatchFrames`: no lock is ever leaked.
+- `Termination`.
+- With deferral, `Prompt` is required once every thread is idle *and has flushed* its deferrals. `PromptD`: before the flush, every superblock still holding `T` or more frees is the one recorded by an outstanding deferral that no release has covered. So the number held back is at most the number of outstanding deferrals.
+
+**Memory bound.** A notify drain lowers `u`, so it must be followed by the threshold test, as every other decrement is. The only exception `HeapBound.lean` allows is a drain into the bin's *current* superblock (the `drainCur` step, covered by the ghost `f`). That holds whoever performs the drain, owner or helper. `HoardManager::drainOwned` enforces exactly this under `HOARD_LF_PROVEN_BOUND` (default 1). Within that freedom, a drain into the current superblock is tested by a helper only once the owner has been idle for `HOARD_EXP_IDLE_EPOCH` helper passes (default 16 with lock-free), and is never tested by the owner. Measured on cloudnew (pinned), with live objects under 64 bytes released to the global heap as the passive false-sharing proxy:
+
+| Current-superblock drain by a helper | mstress-16 peak | small live → global: larson-wide / mstress-16 |
+|---|---|---|
+| never tested | 212 MB | 0 / 353 |
+| always tested | 61 MB | 3826 / 531 |
+| tested once owner is idle for 4 passes | 74 MB | 901 / 576 |
+| tested once owner is idle for 16 passes (default) | 92 MB | 836 / 370 |
+| (lock-based, for comparison) | 140 MB | 63 / 340 |
+
+Throughput is the same across all four rules. The earlier experiments `HOARD_EXP_OWNER_SKIP` (owner drains of *any* notified superblock go untested) and `HOARD_EXP_IDLE_EPOCH` (helper drains go untested until the owner idles) fall outside the proof; they are reachable only with `-DHOARD_LF_PROVEN_BOUND=0`. The TLA model treats a release after a drain as nondeterministic, so its safety and liveness results cover both.
+
+The model includes the nesting that occurs in the code: a drain can cross the emptiness threshold and release a superblock to the global heap while holding the home lock, and releasing the global shard lock then helps other heaps.
+
+| Config | Threads | Result |
+|---|---|---|
+| `MCHoardDelegation.cfg` (T = 1, safety) | 3 | 54.7M distinct states, no error |
+| `MCHoardDelegation_Batch.cfg` (T = 2, safety) | 3 | 35.0M distinct states, no error |
+| `MCHoardDelegation_Live.cfg` (Termination) | 2 | 178K distinct states, no error |
+
+Positive controls:
+- Dropping the release-time re-check violates `Prompt`.
+- Clearing a forwarded superblock's flag violates `OneList`.
+- Deferral: letting a release of *any* heap count as "moved" violates `PromptD`; dropping deferrals at the flush without helping violates `Prompt`. In the C++, `tests/whitebox/remoteprompt.cpp` built with `-DHOARD_EXP_DEFER_HELP=4` passes; with the thread-exit flush disabled (`-DHOARD_EXP_DEFER_NOFLUSH=1`) it fails, with up to 52K objects stranded.

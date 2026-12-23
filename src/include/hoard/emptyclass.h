@@ -209,9 +209,7 @@ namespace Hoard {
     INLINE void freeRun (SuperblockType * s, void ** objs, size_t n) {
       Check<EmptyClass, MyChecker> check (this);
       auto oldCl = getFullness (s);
-      for (size_t i = 0; i < n; i++) {
-	s->free (objs[i]);
-      }
+      s->freeMany (objs, n);
       auto newCl = getFullness (s);
 
       if (oldCl != newCl) {
@@ -220,6 +218,19 @@ namespace Hoard {
     }
 
     /// Find the superblock (by bit-masking) that holds a given pointer.
+    /// Drain s's pending remote frees in place, keeping s in the right
+    /// emptiness class. s must be one of ours (on these lists).
+    unsigned int drainSuperblock (SuperblockType * s) {
+      Check<EmptyClass, MyChecker> check (this);
+      auto oldCl = getFullness (s);
+      auto n = s->drainDelayedFrees();
+      auto newCl = getFullness (s);
+      if (oldCl != newCl) {
+	transfer (s, oldCl, newCl);
+      }
+      return n;
+    }
+
     static INLINE SuperblockType * getSuperblock (void * ptr) {
       return SuperblockType::getSuperblock (ptr);
     }

@@ -314,12 +314,54 @@ extern "C" {
     return canonical;
   }
 
+  // The calling thread's TLAB if it already exists, else nullptr. Never
+  // initializes anything (and so never calls out), which keeps the
+  // xxmalloc/xxfree fast paths free of calls; see hoardFastTLAB users.
+  static inline TheCustomHeapType * hoardFastTLAB() {
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
+    return theTLAB;
+#elif defined(__APPLE__)
+    return hoardGetTlsHeap();
+#else
+    return nullptr;   // Windows: always take the full path.
+#endif
+  }
+
+  static NO_INLINE void * xxmallocSlow (size_t sz);
+  static NO_INLINE void xxfreeSlow (void * ptr);
+
+  // Entry points: a call-free fast path, then a TAIL CALL to the full
+  // logic. Because nothing on the fast path calls out, it needs no stack
+  // frame and saves no registers; before this split every malloc and free
+  // pushed and popped all six callee-saved registers and set up a frame
+  // because some cold path (init, errno, over-aligned recovery, the TLAB
+  // refill) was inlined into the same function.
 #if defined(__GNUG__) || defined(__clang__)
   __attribute__((alloc_size(1))) __attribute__((malloc))
-  HOARD_HOOK void * xxmalloc (size_t sz)
-#else
-  HOARD_HOOK void * xxmalloc (size_t sz)
 #endif
+  HOARD_HOOK void * xxmalloc (size_t sz) {
+    auto * tlab = hoardFastTLAB();
+    if (HL_EXPECT_TRUE(tlab != nullptr)) {
+      void * p = tlab->tryMallocFast (sz);
+      if (HL_EXPECT_TRUE(p != nullptr)) {
+	return p;
+      }
+    }
+    return xxmallocSlow (sz);
+  }
+
+  HOARD_HOOK void xxfree (void * ptr) {
+    auto * tlab = hoardFastTLAB();
+    // A cache hit implies ptr is a non-null object of a valid small-object
+    // superblock, so the null / init-buffer / over-aligned checks of the
+    // slow path are unnecessary here (see tryFreeFast).
+    if (HL_EXPECT_TRUE(tlab != nullptr && tlab->tryFreeFast (ptr))) {
+      return;
+    }
+    xxfreeSlow (ptr);
+  }
+
+  static NO_INLINE void * xxmallocSlow (size_t sz)
   {
     // Reject oversized requests up front. This is the single choke point
     // for every allocation entry point (malloc, calloc, realloc, memalign
@@ -372,7 +414,7 @@ extern "C" {
     return ptr;
   }
 
-  HOARD_HOOK void xxfree (void * ptr)
+  static NO_INLINE void xxfreeSlow (void * ptr)
   {
     if (HL_EXPECT_FALSE(ptr == nullptr)) {
       return;

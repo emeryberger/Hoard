@@ -173,7 +173,11 @@ namespace Hoard {
     // at construction spreads heaps evenly and keeps each thread's shard
     // stable.
     int getThreadShard() const {
+#if HOARD_EXP_OLD_SHARD
+      return (int)(HL::CPUInfo::getThreadId() % NumShards);
+#else
       return _myShard;
+#endif
     }
 
     // Simple deterministic victim selection based on thread ID and attempt
@@ -259,9 +263,8 @@ namespace Hoard {
     /// (for any put that happens-before the read). A false zero would make
     /// getAnotherSuperblock map fresh memory while reusable superblocks sit
     /// in the global heap, which is exactly the step Hoard's blowup bound
-    /// forbids (fresh memory may be mapped only when the global heap has
-    /// nothing of that class to reuse); an over-count only costs a wasted
-    /// lock.
+    /// forbids (formal/lean/HoardFormal/HeapBound.lean, SysStep.growMmap
+    /// requires g = 0); an over-count only costs a wasted lock.
     ///
     /// Process-wide, like the shards themselves: every per-thread heap holds
     /// its own ShardedGlobalHeap object (HoardManager::_ph), so per-object

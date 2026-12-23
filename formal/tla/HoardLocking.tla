@@ -315,9 +315,8 @@ MBody(t) ==
 MCrit(t) ==
   /\ pc[t] = "m_crit"
   /\ ExitCrit(t, sbv[t])
-  \* The implementation no longer runs the emptiness test after this
-  \* (owner refill) drain; keeping the release branch makes the model a
-  \* superset of the code's behaviours, so its safety results still apply.
+  \* A drain can push the heap below the emptiness threshold too; the
+  \* implementation tests after this (owner refill) drain.
   /\ \/ /\ ov' = [ov EXCEPT ![t] = Home[t]]
         /\ ret' = [ret EXCEPT ![t] = "m_unlockh"]
         /\ Goto(t, "rel_choose")

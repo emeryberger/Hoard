@@ -59,6 +59,25 @@ namespace Hoard {
     /// Unlock this memory manager.
     inline virtual void unlock (void) {};
 
+#if HOARD_LOCKFREE_REMOTE
+    /// Lock-free remote-free protocol (see HoardManager).
+    inline virtual bool try_lock (void) { return false; }
+    inline virtual void notifyPush (SuperblockType *) {}
+    /// Help the token holder: take the token if it is free, process the
+    /// notify list, release. Never waits.
+    inline void help (void) {
+      if (try_lock()) {
+	unlockAsHelper();
+      }
+    }
+    /// Release taken by a remote helper rather than the heap's own thread.
+    inline virtual void unlockAsHelper (void) { unlock(); }
+    /// Bumped under the lock by every release. A freer that read epoch E
+    /// after its notify push (and fence) and later sees a different value
+    /// knows some release re-checked the notify list after the push.
+    inline virtual uint64_t unlockEpoch (void) const { return 0; }
+#endif
+
     /// Return the size of an object.
     static inline size_t getSize (void * ptr) {
       SuperblockType * s = getSuperblock (ptr);

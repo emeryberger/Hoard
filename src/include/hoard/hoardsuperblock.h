@@ -95,6 +95,26 @@ namespace Hoard {
       return ptr;
     }
 
+    /// Batch allocation from this superblock; see Header::mallocMany.
+    INLINE size_t mallocMany (void ** out, size_t n) {
+      assert (_header.isValid());
+      return _header.mallocMany (out, n);
+    }
+
+    /// Free a run of objects that all belong to this superblock (the
+    /// callers group them by getSuperblock, so the range test holds by
+    /// construction; it is asserted). One validity check per run.
+    INLINE void freeMany (void ** objs, size_t n) {
+      if (HL_EXPECT_TRUE(_header.isValid())) {
+#ifndef NDEBUG
+	for (size_t i = 0; i < n; i++) {
+	  assert (inRange (objs[i]));
+	}
+#endif
+	_header.freeMany (objs, n);
+      }
+    }
+
     INLINE void free (void * ptr) {
       if (_header.isValid() && inRange (ptr)) {
 	// Pointer is in range.
@@ -206,6 +226,19 @@ namespace Hoard {
     /// @return true if pushed, false if queue full (caller should use slow path)
     inline bool tryPushDelayedFree(void* ptr) {
       return _header.tryPushDelayedFree(ptr);
+    }
+
+#if HOARD_LOCKFREE_REMOTE
+    inline bool pushRemoteFree (void * ptr) { return _header.pushRemoteFree (ptr); }
+    inline void clearNotify() { _header.clearNotify(); }
+    inline HoardSuperblock * getNotifyNext() const {
+      return reinterpret_cast<HoardSuperblock *>(_header.getNotifyNext());
+    }
+    inline void setNotifyNext (void * n) { _header.setNotifyNext (n); }
+#endif
+
+    inline unsigned int pendingRemoteFrees() const {
+      return _header.pendingRemoteFrees();
     }
 
     /// Check if delayed frees are pending.

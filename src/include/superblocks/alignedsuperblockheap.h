@@ -48,7 +48,13 @@ namespace Hoard {
     void * malloc (size_t) {
       if (_freeSuperblocks.isEmpty()) {
 	// Get more memory.
-	void * ptr = _superblockSource.malloc (ChunksToGrab * SuperblockSize);
+	// Superblocks are carved one at a time, in address order, from a
+	// SHARED arena (see AlignedMmapInstance::mallocChunk). Per-store
+	// multi-superblock chunks stranded memory: programs that keep creating
+	// threads spread them over up to 128 home heaps, each holding a chunk
+	// it barely used, and anything that touches a whole chunk (huge pages,
+	// prefaulting) charged for all of it (mstress peak 143MB -> 700MB).
+	void * ptr = _superblockSource.template mallocChunk<SuperblockSize> (ChunksToGrab * SuperblockSize, true);
 	if (!ptr) {
 	  return nullptr;
 	}
@@ -67,11 +73,7 @@ namespace Hoard {
 
   private:
 
-#if defined(__SVR4)
     enum { ChunksToGrab = 1 };
-#else
-    enum { ChunksToGrab = 1 };
-#endif
 
     MmapSource _superblockSource;
     DLList _freeSuperblocks;

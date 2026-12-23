@@ -1,4 +1,4 @@
-DIRS := cache-scratch cache-thrash larson linux-scalability phong threadtest
+DIRS := cache-scratch cache-thrash larson linux-scalability phong prodcons threadtest
 
 all:
 	for dir in $(DIRS); do \

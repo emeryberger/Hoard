@@ -101,6 +101,9 @@ public:
     return Hoard::TLABBase::malloc (sz);
   }
 
+  using Hoard::TLABBase::tryMallocFast;
+  using Hoard::TLABBase::tryFreeFast;
+
   TLAB_ALWAYS_INLINE void free (void * ptr) {
     if (HL_EXPECT_TRUE(ptr != nullptr)) {
       Hoard::TLABBase::free (ptr);

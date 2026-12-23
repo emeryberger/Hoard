@@ -53,6 +53,7 @@
 #ifndef HOARD_SIZECLASSES_H
 #define HOARD_SIZECLASSES_H
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -74,7 +75,24 @@ namespace Hoard {
     static constexpr size_t kBigObject = 32768;
 
     /// Sizes up to this are resolved by lookup table; above, by closed form.
-    static constexpr size_t kLutMaxSize = 1024;
+    /// It is also the largest object the TLAB caches (LargestSmallObject,
+    /// hoardconstants.h), whose fast path indexes this table directly.
+#ifndef HOARD_TLAB_MAX_OBJECT
+// Every small size class (up to 32KB) is cached in the TLAB, as mimalloc
+// does: with only <= 1024 bytes, larger requests took the heap lock on every
+// operation (larson 16-4096B: 0.84 -> 1.38G ops/s; rptest 1.8-2.2x faster;
+// ~25-30% more peak RSS on mstress and larson-wide, ~10% slower on prodcons
+// with 32KB objects). Windows (64KB superblocks, generic bins) keeps 1024.
+#if defined(_WIN32)
+#define HOARD_TLAB_MAX_OBJECT 1024
+#else
+#define HOARD_TLAB_MAX_OBJECT 32768
+#endif
+#endif
+    static constexpr size_t kLutMaxSize = HOARD_TLAB_MAX_OBJECT;
+    static_assert (kLutMaxSize >= 1024 && kLutMaxSize <= kBigObject &&
+                   (kLutMaxSize & (kLutMaxSize - 1)) == 0,
+                   "HOARD_TLAB_MAX_OBJECT must be a power of two in [1024, 32768]");
 
     static constexpr int kMaxBins = 64;
 
@@ -143,8 +161,11 @@ namespace Hoard {
       return classForReference(kLutMaxSize);
     }
 
+    /// floor(log2(n)), 0 for n <= 1. std::bit_width compiles to one
+    /// lzcnt/clz; the recursive form it replaces compiled to a shift loop
+    /// on the malloc path of every object above kLutMaxSize.
     constexpr unsigned int ilog2c(size_t n) {
-      return (n <= 1) ? 0 : 1 + ilog2c(n / 2);
+      return (n <= 1) ? 0 : (unsigned int) std::bit_width(n) - 1;
     }
 
     /// Closed form for kLutMaxSize < sz <= kBigObject (no table scan).

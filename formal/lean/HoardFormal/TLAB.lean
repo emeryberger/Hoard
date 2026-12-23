@@ -9,12 +9,13 @@
   always". That is false: free() checks the threshold, but refill() does
   not. A refill of an empty bin adds up to T/8 bytes (batch ≤ T / (8·cs),
   capped at 64 objects) regardless of what the other bins already hold, so
-  each of the N = 20 small-object bins can carry a refill's leftovers on top
+  each of the N small-object bins can carry a refill's leftovers on top
   of a TLAB that free() has already filled to T. (`refill_exceeds`.)
 
   What does hold, for every interleaving of the TLAB's operations, is
       Σ bins  ≤  T + Σ_c min(bin_c, T/8)  ≤  T · (1 + N/8)
-  (`tlab_bound`): at most 3.5 × T = 56MB per thread at the 16MB cap, not
+  (`tlab_bound`): at most 6 × T = 96MB per thread at the 16MB cap with all
+  N = 40 classes cached (3.5 × T = 56MB with the 20 classes up to 1KB), not
   16MB. The bound is still a per-thread constant, so Hoard's O(P) blowup
   term is unaffected (HeapBound.program_bound charges L ≤ this). The C++
   comments are corrected to state it.
@@ -195,9 +196,15 @@ theorem tlab_bound {M nbins t0 : Nat} (ht0 : t0 ≤ M) {s : Tlab} (h : TReach M 
     exact Nat.mul_le_mul_left _ (Nat.mul_div_le s.t 8)
   exact ⟨by omega, ht⟩
 
-/-- 20 small-object bins (classes up to LargestSmallObject = 1024 bytes),
-    16MB cap: at most 56MB per TLAB. -/
+/-- All 40 small-object bins cached (HOARD_TLAB_MAX_OBJECT = 32768, the
+    default on Linux and macOS), 16MB cap: at most 96MB per TLAB. -/
 theorem tlab_bound_hoard {s : Tlab}
+    (h : TReach (16 * 1024 * 1024) 40 65536 s) : s.bytes ≤ 96 * 1024 * 1024 := by
+  have := tlab_bound (by decide) h; omega
+
+/-- 20 small-object bins (classes up to 1024 bytes: HOARD_TLAB_MAX_OBJECT =
+    1024, the Windows default), 16MB cap: at most 56MB per TLAB. -/
+theorem tlab_bound_hoard_1k {s : Tlab}
     (h : TReach (16 * 1024 * 1024) 20 65536 s) : s.bytes ≤ 56 * 1024 * 1024 := by
   have := tlab_bound (by decide) h; omega
 
