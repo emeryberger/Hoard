@@ -140,6 +140,31 @@
 
 #endif
 
+/*
+ * bench_escape(p): make the object at p observable, so the compiler cannot
+ * delete the work done on it. Without this, a malloc whose result is only
+ * written and then freed is dead code: clang removes the stores, then the
+ * malloc/free pair itself (heap elision), and finally the whole loop, so the
+ * "benchmark" times an empty loop. The empty asm takes p as an input and
+ * clobbers memory, so the compiler must assume the object's contents are read
+ * here (the technique of Google Benchmark's DoNotOptimize/ClobberMemory).
+ * MSVC has no GNU inline asm; a store to a volatile sink plus a compiler
+ * barrier makes the pointer escape, which is enough there (MSVC does not
+ * elide heap allocations).
+ */
+#if defined(_MSC_VER) && !defined(__clang__)
+  #include <intrin.h>
+  static void* volatile bench_escape_sink;
+  static inline void bench_escape(void* p) {
+    bench_escape_sink = p;
+    _ReadWriteBarrier();
+  }
+#else
+  static inline void bench_escape(void* p) {
+    __asm__ __volatile__("" : : "r"(p) : "memory");
+  }
+#endif
+
 /* Simple random number generator (thread-safe) */
 static inline unsigned int bench_rand(unsigned int* seed) {
   *seed = *seed * 1103515245 + 12345;
