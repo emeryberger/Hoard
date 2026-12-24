@@ -190,66 +190,55 @@ cl /Ox /MD yourapp.cpp /link hoard.lib
 Benchmarks
 ----------
 
-The directory `benchmarks/` contains a number of benchmarks used to evaluate and tune Hoard.
+The directory `benchmarks/` contains the benchmarks used to evaluate and tune Hoard.
 
-All benchmarks were run on a **192-core, 2-node NUMA system** (AMD EPYC). Graphs are normalized to Hoard (1.0 = Hoard, shown as green line). Values above the line mean worse than Hoard.
+The results below compare Hoard with [mimalloc](https://github.com/microsoft/mimalloc) 3.7.2, [jemalloc](https://github.com/jemalloc/jemalloc) 5.3.0, and glibc 2.34's malloc. They were collected in December 2026 on an AMD EPYC 9R14 (Linux, x86-64), pinned to one 96-core NUMA node. Each value is the median of 3 interleaved runs. The raw data is in [`doc/bench_results.json`](doc/bench_results.json). To regenerate it, run [`doc/run_benchmarks.py`](doc/run_benchmarks.py) and then [`doc/plot_benchmarks.py`](doc/plot_benchmarks.py).
 
 ### Summary
 
-**Key findings:**
-- Hoard achieves **1.3-1.5x higher throughput** than mimalloc, jemalloc, and glibc on server workloads (Larson)
-- Hoard is **2-5x faster** on realloc-heavy workloads (Phong)
-- Hoard uses **less memory** than mimalloc and jemalloc at high thread counts
-- On NUMA systems, Hoard is **up to 1.6x faster** due to NUMA-aware memory management
+Each benchmark below runs at a fixed configuration. The bars show each allocator's time and peak memory relative to Hoard (the green line); a bar to the right of the line means Hoard did better.
 
-![Execution Time Summary](doc/bench_summary_time.png)
+<img src="doc/bench_summary.png" alt="Time and peak memory of mimalloc, jemalloc and glibc relative to Hoard" width="720">
 
-![Memory Usage Summary](doc/bench_summary_mem.png)
+- **Hoard is much faster** on:
+  - remote-free-heavy and server-style workloads: rptest is 2.9x faster than mimalloc and 15x faster than jemalloc; prodcons-16 is 1.4x faster than mimalloc;
+  - large objects: malloc_large is 4.6x faster than mimalloc and 6x faster than jemalloc;
+  - threadtest (see below).
+- **Close to mimalloc** (within about 10%): larson, sh6bench, sh8bench, xmalloc and mstress.
+- **Slower than mimalloc:**
+  - linux-scalability (0.6x);
+  - cfrac (0.84x);
+  - cache-thrash, where all times are under 10 ms.
+- **Memory:**
+  - Hoard uses less memory than mimalloc on alloc_test (24x less), prodcons-wide (4x) and threadtest (3x).
+  - It uses more than jemalloc and glibc on small-object churn (sh8bench, xmalloc, mstress), where they return memory more aggressively.
 
-### Larson (server workload simulation)
+### threadtest (per-thread malloc/free throughput)
 
-Simulates a multithreaded server handling many short-lived allocations with object passing between threads.
+Each thread allocates and frees its own share of a fixed amount of work.
 
-**Take-home:** Hoard achieves **1.3-1.5x higher throughput** than all other allocators across all thread counts. This benchmark is representative of real server workloads.
+Hoard is fastest at every thread count:
+- 1.4–1.8x faster than mimalloc at 2–32 threads, and 1.06–1.15x at 1, 64 and 96 threads;
+- 2–3x faster than jemalloc and glibc.
 
-![Larson - Throughput](doc/bench_larson_throughput.png)
-![Larson - Memory](doc/bench_larson_mem.png)
+<img src="doc/bench_threadtest.png" alt="threadtest time and peak memory vs threads" width="720">
 
-### threadtest (malloc/free throughput)
+### Larson (server workload with objects passed between threads)
 
-Measures raw allocation/deallocation throughput with minimal work between operations.
+These runs use mimalloc-bench's parameters (`larson 5 8 1000 5000 100 4141 T`). With objects of 8–1000 bytes spread over many size classes, mimalloc leads:
+- Hoard reaches 0.72x mimalloc's throughput at 1 thread and 0.80–0.88x from 2 to 96 threads.
+- Hoard beats glibc throughout, and beats jemalloc from 64 threads up.
+- Hoard is at parity with mimalloc on the narrower configuration in the summary (`larson-8t`).
 
-**Take-home:** Hoard is **fastest at low-medium thread counts** (8-32 threads) and matches mimalloc at 256 threads. Hoard uses significantly less memory than jemalloc at high thread counts.
+<img src="doc/bench_larson.png" alt="Larson throughput and peak memory vs threads" width="720">
 
-![threadtest - Time](doc/bench_threadtest_time.png)
-![threadtest - Memory](doc/bench_threadtest_mem.png)
+### linux-scalability (bulk allocation of 8-byte objects)
 
-### Phong (realloc-heavy workload)
+Each thread allocates 5 million 8-byte objects, then frees them all.
+- **Speed:** mimalloc is fastest. Hoard is 1.2–1.5x faster than jemalloc up to 16 threads and about even with it at 64–96 threads.
+- **Memory:** jemalloc and mimalloc use less because they hand out 8-byte blocks. Hoard's smallest block is 16 bytes, so that every pointer is 16-byte aligned, as glibc, musl and macOS guarantee.
 
-Tests realloc performance with repeated grow/shrink patterns.
-
-**Take-home:** Hoard is **2-5x faster** than all other allocators at low-medium thread counts (4-64) due to its optimized in-place realloc implementation.
-
-![Phong - Time](doc/bench_phong_time.png)
-![Phong - Memory](doc/bench_phong_mem.png)
-
-### linux-scalability
-
-Pure malloc/free pairs with no work between operations. Tests raw allocator scalability.
-
-**Take-home:** jemalloc excels here; this workload is adversarial for Hoard's superblock design. However, jemalloc uses significantly more memory.
-
-![linux-scalability - Time](doc/bench_linuxscal_time.png)
-![linux-scalability - Memory](doc/bench_linuxscal_mem.png)
-
-### NUMA Performance
-
-On NUMA systems, memory locality matters. Hoard's NUMA-aware sharding keeps allocations on the same NUMA node as the allocating thread, reducing cross-node memory traffic.
-
-**Take-home:** At 128 threads on a 2-node NUMA system, Hoard is **1.4x faster than mimalloc**, **1.4x faster than jemalloc**, and **1.6x faster than glibc**. The advantage grows with thread count.
-
-![NUMA Throughput](doc/numa_throughput.png)
-![NUMA Speedup](doc/numa_speedup.png)
+<img src="doc/bench_linuxscal.png" alt="linux-scalability time and peak memory vs threads" width="720">
 
 
 Technical Information
