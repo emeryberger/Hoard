@@ -22,6 +22,7 @@
 #ifndef HOARD_ALIGNEDMMAP_H
 #define HOARD_ALIGNEDMMAP_H
 
+#include <atomic>
 #include <cstdlib>
 #include <unordered_map>
 
@@ -35,8 +36,8 @@
 #define HOARD_USE_THP 1
 #endif
 
-// Whether the shared superblock arena is ALWAYS marked MADV_HUGEPAGE
-// (Linux); otherwise only with HOARD_THP=1 at run time. See arenaWantsThp.
+// Whether EVERY superblock comes from the huge-page arena (Linux); otherwise
+// only densely used ones do, or all with HOARD_THP=1 at run time. See arenaFor.
 #ifndef HOARD_ARENA_THP
 #define HOARD_ARENA_THP 0
 #endif
@@ -242,28 +243,28 @@ namespace Hoard {
       if (sz > (size_t) HOARD_ARENA_SIZE / 4) {
 	return mapAligned<ChunkAlign> (sz, huge);
       }
+      // Two arenas: superblocks that will be used densely come from one
+      // backed by transparent huge pages, the rest from one that is not
+      // (see arenaFor). Each arena is marked once (one VMA, never split).
+      const int k = arenaFor (huge);
       _arenaLock.lock();
-      if ((size_t) (_arenaEnd - _arenaCur) < sz) {
-	// (Reserved without MADV_HUGEPAGE; chunks are marked individually.)
+      if ((size_t) (_arenaEnd[k] - _arenaCur[k]) < sz) {
 	// Abandon the tail of the old arena (it stays reserved, untouched,
 	// and unregistered) and reserve a new one.
-	// The whole arena is marked once (one VMA, never split), and only
-	// when asked (see arenaWantsThp).
-	char * a = (char *) mapAlignedReserve<ArenaAlign> (HOARD_ARENA_SIZE, arenaWantsThp());
+	char * a = (char *) mapAlignedReserve<ArenaAlign> (HOARD_ARENA_SIZE, k == 1);
 	if (a == nullptr) {
 	  _arenaLock.unlock();
 	  return mapAligned<ChunkAlign> (sz, huge);
 	}
-	_arenaCur = a;
-	_arenaEnd = a + HOARD_ARENA_SIZE;
+	_arenaCur[k] = a;
+	_arenaEnd[k] = a + HOARD_ARENA_SIZE;
       }
-      char * p = _arenaCur;
-      _arenaCur += sz;
+      char * p = _arenaCur[k];
+      _arenaCur[k] += sz;
       _arenaLock.unlock();
       // Register ownership only for the carved part, so xxowns() never
       // claims reserved-but-unused space.
       OwnershipMap<Alignment>::set (p, sz);
-      (void) huge;
       return p;
 #endif
     }
@@ -297,26 +298,37 @@ namespace Hoard {
       return newptr;
     }
 
-    /// Back the superblock arena with transparent huge pages? Off unless
-    /// HOARD_THP=1. Huge pages make a sparsely used superblock resident 2MB
-    /// at a time, and Hoard keeps one superblock per size class per heap,
-    /// many of them sparse: measured peak RSS mstress 140MB -> 577MB,
-    /// alloc_test 70MB -> 328MB, larson (16-4096B) 539MB -> 971MB. Dense
-    /// bulk workloads gain (linux-scalability at 50 threads 0.21s -> 0.14s),
-    /// hence the opt-in. Large objects (>= 2MB) always get huge pages: a
-    /// single object owns the region. Called under _arenaLock.
-    bool arenaWantsThp() {
-      if (_thpMode < 0) {
+    /// Which arena serves a chunk: 1 = backed by transparent huge pages,
+    /// 0 = not. Huge pages make a sparsely used superblock resident 2MB at
+    /// a time, and every heap's FIRST superblock of each size class is
+    /// typically sparse (all-huge measured peak RSS mstress 140MB -> 577MB,
+    /// alloc_test 70MB -> 328MB, larson 16-4096B 539MB -> 971MB). A heap
+    /// maps a further superblock of a class only once the class has no free
+    /// space left, so those later superblocks are filled by the bump pointer
+    /// and touched densely: for classes up to a page they ask for huge pages
+    /// (huge == true, see HoardManager::getAnotherSuperblock; 8-byte bulk
+    /// allocation 0.098s -> 0.056s). HOARD_THP=1 puts every superblock on huge pages;
+    /// building with HOARD_USE_THP=0 puts none. Called under no lock.
+    int arenaFor (bool huge) {
+#if HOARD_USE_THP
+      int m = _thpMode.load (std::memory_order_relaxed);
+      if (m < 0) {
+	// Racing initializers compute the same value.
 	const char * e = getenv ("HOARD_THP");
-	_thpMode = (HOARD_ARENA_THP || (e && e[0] == '1' && e[1] == '\0')) ? 1 : 0;
+	m = (HOARD_ARENA_THP || (e && e[0] == '1' && e[1] == '\0')) ? 1 : 0;
+	_thpMode.store (m, std::memory_order_relaxed);
       }
-      return _thpMode == 1;
+      return (huge || m == 1) ? 1 : 0;
+#else
+      (void) huge;
+      return 0;
+#endif
     }
 
     HL::SpinLockType _arenaLock;
-    int _thpMode = -1;
-    char * _arenaCur = nullptr;
-    char * _arenaEnd = nullptr;
+    std::atomic<int> _thpMode { -1 };
+    char * _arenaCur[2] = { nullptr, nullptr };
+    char * _arenaEnd[2] = { nullptr, nullptr };
 #endif
 
     void * slowMap (size_t sz) {
