@@ -758,6 +758,9 @@ namespace Hoard {
 
   private:
 
+    /// The largest object size whose superblocks may be backed by huge pages.
+    enum : size_t { DenseObjectMax = 4096 };
+
     NO_INLINE void * getAnotherSuperblock (size_t sz) {
 
       // NB: This function should be on the slow path.
@@ -774,8 +777,23 @@ namespace Hoard {
 	HOARD_COUNT(SuperblockFromGlobal);
 
       } else {
-	// Nothing - get memory from the source.
-	void * ptr = _sourceHeap.malloc (SuperblockSize);
+	// Nothing - get memory from the source. If this heap already holds
+	// superblocks of this class, it maps another only because they are
+	// full, so the new one will be filled densely (by the bump pointer):
+	// it may be backed by huge pages. A heap's first superblock of a class
+	// is often sparse and must not be (see AlignedMmapInstance::arenaFor).
+	// Objects larger than a base page must not be either: a program that
+	// writes only the start of each object touches a fraction of their
+	// pages, but a huge page commits all of them (prodcons, 32KB objects:
+	// peak RSS 2.6GB -> 11.4GB).
+	void * ptr;
+	if constexpr (requires { _sourceHeap.mallocDense(); }) {
+	  const bool dense = (sz <= DenseObjectMax)
+	    && (_stats(binType::getSizeClass (sz)).getAllocated() > 0);
+	  ptr = dense ? _sourceHeap.mallocDense() : _sourceHeap.malloc (SuperblockSize);
+	} else {
+	  ptr = _sourceHeap.malloc (SuperblockSize);
+	}
 	if (!ptr) {
 	  return 0;
 	}

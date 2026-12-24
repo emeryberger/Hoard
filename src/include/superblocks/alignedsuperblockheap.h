@@ -45,7 +45,24 @@ namespace Hoard {
 #endif
     }
     
+    /// A superblock expected to be used sparsely (see mallocDense).
     void * malloc (size_t) {
+      return get (false);
+    }
+
+    /// A superblock expected to be filled densely: carved from memory
+    /// backed by transparent huge pages where available.
+    void * mallocDense() {
+      return get (true);
+    }
+
+    void free (void * ptr) {
+      _freeSuperblocks.insert ((DLList::Entry *) ptr);
+    }
+
+  private:
+
+    void * get (bool dense) {
       if (_freeSuperblocks.isEmpty()) {
 	// Get more memory.
 	// Superblocks are carved one at a time, in address order, from a
@@ -54,7 +71,7 @@ namespace Hoard {
 	// threads spread them over up to 128 home heaps, each holding a chunk
 	// it barely used, and anything that touches a whole chunk (huge pages,
 	// prefaulting) charged for all of it (mstress peak 143MB -> 700MB).
-	void * ptr = _superblockSource.template mallocChunk<SuperblockSize> (ChunksToGrab * SuperblockSize, true);
+	void * ptr = _superblockSource.template mallocChunk<SuperblockSize> (ChunksToGrab * SuperblockSize, dense);
 	if (!ptr) {
 	  return nullptr;
 	}
@@ -66,12 +83,6 @@ namespace Hoard {
       }
       return _freeSuperblocks.get();
     }
-
-    void free (void * ptr) {
-      _freeSuperblocks.insert ((DLList::Entry *) ptr);
-    }
-
-  private:
 
     enum { ChunksToGrab = 1 };
 
@@ -112,6 +123,14 @@ namespace Hoard {
     AlignedSuperblockHeap() {
       static_assert(AlignedSuperblockHeapHelper<TheLockType, SuperblockSize, MmapSource>::Alignment % SuperblockSize == 0,
 		    "Ensure proper alignment.");
+    }
+
+    /// malloc, for a superblock that will be filled densely.
+    void * mallocDense() {
+      this->lock();
+      void * p = this->SuperblockStore<SuperblockSize, TheLockType, MmapSource>::mallocDense();
+      this->unlock();
+      return p;
     }
 
   };

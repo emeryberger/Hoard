@@ -1,0 +1,937 @@
+{
+ "meta": {
+  "date": "2026-12-24",
+  "host": "x86_64",
+  "cpu": "AMD EPYC 9R14",
+  "numa_node": 1,
+  "trials": 3,
+  "allocators": [
+   "Hoard",
+   "mimalloc",
+   "jemalloc",
+   "glibc"
+  ],
+  "threads": [
+   1,
+   2,
+   4,
+   8,
+   16,
+   32,
+   64,
+   96
+  ]
+ },
+ "sweeps": {
+  "larson": {
+   "1": {
+    "Hoard": {
+     "wall": 10.01,
+     "rss_mb": 30.328125,
+     "throughput": 31183532.0
+    },
+    "mimalloc": {
+     "wall": 10.0,
+     "rss_mb": 19.3125,
+     "throughput": 43221174.0
+    },
+    "jemalloc": {
+     "wall": 10.0,
+     "rss_mb": 7.546875,
+     "throughput": 37833714.0
+    },
+    "glibc": {
+     "wall": 10.0,
+     "rss_mb": 9.0546875,
+     "throughput": 29365129.0
+    }
+   },
+   "2": {
+    "Hoard": {
+     "wall": 10.01,
+     "rss_mb": 42.5390625,
+     "throughput": 45635940.0
+    },
+    "mimalloc": {
+     "wall": 10.01,
+     "rss_mb": 29.3671875,
+     "throughput": 52406549.0
+    },
+    "jemalloc": {
+     "wall": 10.01,
+     "rss_mb": 12.05078125,
+     "throughput": 49713644.0
+    },
+    "glibc": {
+     "wall": 10.01,
+     "rss_mb": 12.07421875,
+     "throughput": 40664474.0
+    }
+   },
+   "4": {
+    "Hoard": {
+     "wall": 10.02,
+     "rss_mb": 62.19921875,
+     "throughput": 88672830.0
+    },
+    "mimalloc": {
+     "wall": 10.01,
+     "rss_mb": 41.359375,
+     "throughput": 104995240.0
+    },
+    "jemalloc": {
+     "wall": 10.01,
+     "rss_mb": 24.07421875,
+     "throughput": 96448297.0
+    },
+    "glibc": {
+     "wall": 10.02,
+     "rss_mb": 24.07421875,
+     "throughput": 77028801.0
+    }
+   },
+   "8": {
+    "Hoard": {
+     "wall": 10.03,
+     "rss_mb": 96.1953125,
+     "throughput": 174579078.0
+    },
+    "mimalloc": {
+     "wall": 10.02,
+     "rss_mb": 77.7890625,
+     "throughput": 207816010.0
+    },
+    "jemalloc": {
+     "wall": 10.02,
+     "rss_mb": 48.07421875,
+     "throughput": 185164711.0
+    },
+    "glibc": {
+     "wall": 10.03,
+     "rss_mb": 49.57421875,
+     "throughput": 151999665.0
+    }
+   },
+   "16": {
+    "Hoard": {
+     "wall": 10.05,
+     "rss_mb": 126.68359375,
+     "throughput": 351338188.0
+    },
+    "mimalloc": {
+     "wall": 10.04,
+     "rss_mb": 121.8828125,
+     "throughput": 411120431.0
+    },
+    "jemalloc": {
+     "wall": 10.04,
+     "rss_mb": 91.5546875,
+     "throughput": 370408402.0
+    },
+    "glibc": {
+     "wall": 10.08,
+     "rss_mb": 88.578125,
+     "throughput": 307655290.0
+    }
+   },
+   "32": {
+    "Hoard": {
+     "wall": 10.1,
+     "rss_mb": 275.4453125,
+     "throughput": 696201095.0
+    },
+    "mimalloc": {
+     "wall": 10.09,
+     "rss_mb": 253.82421875,
+     "throughput": 808458154.0
+    },
+    "jemalloc": {
+     "wall": 10.08,
+     "rss_mb": 206.62890625,
+     "throughput": 700306752.0
+    },
+    "glibc": {
+     "wall": 10.18,
+     "rss_mb": 193.03125,
+     "throughput": 600471172.0
+    }
+   },
+   "64": {
+    "Hoard": {
+     "wall": 10.2,
+     "rss_mb": 582.421875,
+     "throughput": 1284069467.0
+    },
+    "mimalloc": {
+     "wall": 10.23,
+     "rss_mb": 450.69140625,
+     "throughput": 1579884163.0
+    },
+    "jemalloc": {
+     "wall": 10.17,
+     "rss_mb": 479.21875,
+     "throughput": 1206422978.0
+    },
+    "glibc": {
+     "wall": 10.43,
+     "rss_mb": 388.5625,
+     "throughput": 1078698991.0
+    }
+   },
+   "96": {
+    "Hoard": {
+     "wall": 10.29,
+     "rss_mb": 925.14453125,
+     "throughput": 1510220995.0
+    },
+    "mimalloc": {
+     "wall": 10.39,
+     "rss_mb": 854.0546875,
+     "throughput": 1886395712.0
+    },
+    "jemalloc": {
+     "wall": 10.24,
+     "rss_mb": 830.62109375,
+     "throughput": 1280313350.0
+    },
+    "glibc": {
+     "wall": 10.69,
+     "rss_mb": 669.046875,
+     "throughput": 1213370275.0
+    }
+   }
+  },
+  "threadtest": {
+   "1": {
+    "Hoard": {
+     "wall": 8.79,
+     "rss_mb": 11.36328125,
+     "time": 8.78624
+    },
+    "mimalloc": {
+     "wall": 9.42,
+     "rss_mb": 13.296875,
+     "time": 9.41739
+    },
+    "jemalloc": {
+     "wall": 17.83,
+     "rss_mb": 14.98828125,
+     "time": 17.8283
+    },
+    "glibc": {
+     "wall": 19.91,
+     "rss_mb": 10.57421875,
+     "time": 19.908
+    }
+   },
+   "2": {
+    "Hoard": {
+     "wall": 4.55,
+     "rss_mb": 11.4609375,
+     "time": 4.55093
+    },
+    "mimalloc": {
+     "wall": 6.5,
+     "rss_mb": 13.30078125,
+     "time": 6.5
+    },
+    "jemalloc": {
+     "wall": 8.9,
+     "rss_mb": 15.046875,
+     "time": 8.89986
+    },
+    "glibc": {
+     "wall": 9.82,
+     "rss_mb": 9.07421875,
+     "time": 9.81642
+    }
+   },
+   "4": {
+    "Hoard": {
+     "wall": 2.28,
+     "rss_mb": 11.57421875,
+     "time": 2.27326
+    },
+    "mimalloc": {
+     "wall": 3.79,
+     "rss_mb": 13.31640625,
+     "time": 3.78666
+    },
+    "jemalloc": {
+     "wall": 4.43,
+     "rss_mb": 9.04296875,
+     "time": 4.4247
+    },
+    "glibc": {
+     "wall": 5.1,
+     "rss_mb": 9.0703125,
+     "time": 5.09883
+    }
+   },
+   "8": {
+    "Hoard": {
+     "wall": 1.13,
+     "rss_mb": 11.5234375,
+     "time": 1.12387
+    },
+    "mimalloc": {
+     "wall": 1.96,
+     "rss_mb": 13.3125,
+     "time": 1.9572
+    },
+    "jemalloc": {
+     "wall": 2.22,
+     "rss_mb": 3.0625,
+     "time": 2.22106
+    },
+    "glibc": {
+     "wall": 2.84,
+     "rss_mb": 3.07421875,
+     "time": 2.84217
+    }
+   },
+   "16": {
+    "Hoard": {
+     "wall": 0.55,
+     "rss_mb": 9.13671875,
+     "time": 0.548514
+    },
+    "mimalloc": {
+     "wall": 0.98,
+     "rss_mb": 21.32421875,
+     "time": 0.976235
+    },
+    "jemalloc": {
+     "wall": 1.1,
+     "rss_mb": 3.0546875,
+     "time": 1.10067
+    },
+    "glibc": {
+     "wall": 1.34,
+     "rss_mb": 3.07421875,
+     "time": 1.33994
+    }
+   },
+   "32": {
+    "Hoard": {
+     "wall": 0.28,
+     "rss_mb": 4.58984375,
+     "time": 0.273336
+    },
+    "mimalloc": {
+     "wall": 0.43,
+     "rss_mb": 29.3359375,
+     "time": 0.43058
+    },
+    "jemalloc": {
+     "wall": 0.55,
+     "rss_mb": 3.0546875,
+     "time": 0.548733
+    },
+    "glibc": {
+     "wall": 0.65,
+     "rss_mb": 3.08203125,
+     "time": 0.653934
+    }
+   },
+   "64": {
+    "Hoard": {
+     "wall": 0.17,
+     "rss_mb": 4.58984375,
+     "time": 0.170214
+    },
+    "mimalloc": {
+     "wall": 0.19,
+     "rss_mb": 47.38671875,
+     "time": 0.194877
+    },
+    "jemalloc": {
+     "wall": 0.36,
+     "rss_mb": 3.0703125,
+     "time": 0.359825
+    },
+    "glibc": {
+     "wall": 0.42,
+     "rss_mb": 3.04296875,
+     "time": 0.417942
+    }
+   },
+   "96": {
+    "Hoard": {
+     "wall": 0.14,
+     "rss_mb": 4.58984375,
+     "time": 0.13857
+    },
+    "mimalloc": {
+     "wall": 0.15,
+     "rss_mb": 25.33984375,
+     "time": 0.147138
+    },
+    "jemalloc": {
+     "wall": 0.39,
+     "rss_mb": 3.0625,
+     "time": 0.389874
+    },
+    "glibc": {
+     "wall": 0.32,
+     "rss_mb": 3.046875,
+     "time": 0.32095
+    }
+   }
+  },
+  "linux-scalability": {
+   "1": {
+    "Hoard": {
+     "wall": 0.07,
+     "rss_mb": 122.8203125,
+     "time": 0.056214
+    },
+    "mimalloc": {
+     "wall": 0.04,
+     "rss_mb": 81.7109375,
+     "time": 0.039694
+    },
+    "jemalloc": {
+     "wall": 0.09,
+     "rss_mb": 42.0390625,
+     "time": 0.083016
+    },
+    "glibc": {
+     "wall": 0.29,
+     "rss_mb": 192.02734375,
+     "time": 0.273309
+    }
+   },
+   "2": {
+    "Hoard": {
+     "wall": 0.08,
+     "rss_mb": 239.08984375,
+     "time": 0.062492
+    },
+    "mimalloc": {
+     "wall": 0.04,
+     "rss_mb": 159.7421875,
+     "time": 0.041165
+    },
+    "jemalloc": {
+     "wall": 0.1,
+     "rss_mb": 81.046875,
+     "time": 0.08797
+    },
+    "glibc": {
+     "wall": 0.35,
+     "rss_mb": 382.51171875,
+     "time": 0.306791
+    }
+   },
+   "4": {
+    "Hoard": {
+     "wall": 0.09,
+     "rss_mb": 471.59765625,
+     "time": 0.069736
+    },
+    "mimalloc": {
+     "wall": 0.04,
+     "rss_mb": 315.75390625,
+     "time": 0.043399
+    },
+    "jemalloc": {
+     "wall": 0.1,
+     "rss_mb": 159.046875,
+     "time": 0.088743
+    },
+    "glibc": {
+     "wall": 0.39,
+     "rss_mb": 763.5546875,
+     "time": 0.325352
+    }
+   },
+   "8": {
+    "Hoard": {
+     "wall": 0.1,
+     "rss_mb": 936.55078125,
+     "time": 0.077675
+    },
+    "mimalloc": {
+     "wall": 0.05,
+     "rss_mb": 625.82421875,
+     "time": 0.046071
+    },
+    "jemalloc": {
+     "wall": 0.13,
+     "rss_mb": 313.57421875,
+     "time": 0.099402
+    },
+    "glibc": {
+     "wall": 0.8,
+     "rss_mb": 1524.02734375,
+     "time": 0.660663
+    }
+   },
+   "16": {
+    "Hoard": {
+     "wall": 0.11,
+     "rss_mb": 1868.5859375,
+     "time": 0.089102
+    },
+    "mimalloc": {
+     "wall": 0.06,
+     "rss_mb": 1231.9296875,
+     "time": 0.05476
+    },
+    "jemalloc": {
+     "wall": 0.17,
+     "rss_mb": 625.5546875,
+     "time": 0.109862
+    },
+    "glibc": {
+     "wall": 1.59,
+     "rss_mb": 3039.0234375,
+     "time": 1.318754
+    }
+   },
+   "32": {
+    "Hoard": {
+     "wall": 0.14,
+     "rss_mb": 3732.6015625,
+     "time": 0.11236
+    },
+    "mimalloc": {
+     "wall": 0.08,
+     "rss_mb": 2483.64453125,
+     "time": 0.07266
+    },
+    "jemalloc": {
+     "wall": 0.24,
+     "rss_mb": 1251.0390625,
+     "time": 0.122474
+    },
+    "glibc": {
+     "wall": 3.02,
+     "rss_mb": 6082.50390625,
+     "time": 2.500736
+    }
+   },
+   "64": {
+    "Hoard": {
+     "wall": 0.19,
+     "rss_mb": 5831.08984375,
+     "time": 0.144994
+    },
+    "mimalloc": {
+     "wall": 0.11,
+     "rss_mb": 3768.83203125,
+     "time": 0.085971
+    },
+    "jemalloc": {
+     "wall": 0.31,
+     "rss_mb": 1953.046875,
+     "time": 0.140361
+    },
+    "glibc": {
+     "wall": 4.83,
+     "rss_mb": 9492.0234375,
+     "time": 4.04318
+    }
+   },
+   "96": {
+    "Hoard": {
+     "wall": 0.19,
+     "rss_mb": 5831.07421875,
+     "time": 0.145085
+    },
+    "mimalloc": {
+     "wall": 0.11,
+     "rss_mb": 3770.77734375,
+     "time": 0.088487
+    },
+    "jemalloc": {
+     "wall": 0.3,
+     "rss_mb": 1953.01953125,
+     "time": 0.136575
+    },
+    "glibc": {
+     "wall": 4.72,
+     "rss_mb": 9492.0546875,
+     "time": 3.949676
+    }
+   }
+  }
+ },
+ "suite": {
+  "larson-8t": {
+   "Hoard": {
+    "wall": 15.01,
+    "rss_mb": 8.72265625,
+    "throughput": 253206191.0
+   },
+   "mimalloc": {
+    "wall": 15.0,
+    "rss_mb": 13.31640625,
+    "throughput": 242123303.0
+   },
+   "jemalloc": {
+    "wall": 15.0,
+    "rss_mb": 3.0625,
+    "throughput": 103093241.0
+   },
+   "glibc": {
+    "wall": 15.0,
+    "rss_mb": 3.07421875,
+    "throughput": 86904754.0
+   }
+  },
+  "larson-wide-64t": {
+   "Hoard": {
+    "wall": 10.08,
+    "rss_mb": 495.94921875,
+    "throughput": 1410914360.0
+   },
+   "mimalloc": {
+    "wall": 10.05,
+    "rss_mb": 411.5703125,
+    "throughput": 1435929609.0
+   },
+   "jemalloc": {
+    "wall": 10.05,
+    "rss_mb": 325.3828125,
+    "throughput": 1248351543.0
+   },
+   "glibc": {
+    "wall": 10.21,
+    "rss_mb": 258.0703125,
+    "throughput": 499538291.0
+   }
+  },
+  "threadtest-64": {
+   "Hoard": {
+    "wall": 0.5,
+    "rss_mb": 4.58984375,
+    "time": 0.495716
+   },
+   "mimalloc": {
+    "wall": 0.48,
+    "rss_mb": 15.3125,
+    "time": 0.477827
+   },
+   "jemalloc": {
+    "wall": 0.78,
+    "rss_mb": 3.0625,
+    "time": 0.780939
+   },
+   "glibc": {
+    "wall": 1.22,
+    "rss_mb": 3.0703125,
+    "time": 1.21551
+   }
+  },
+  "linux-scal-50": {
+   "Hoard": {
+    "wall": 0.18,
+    "rss_mb": 5831.06640625,
+    "time": 0.143622
+   },
+   "mimalloc": {
+    "wall": 0.11,
+    "rss_mb": 3786.828125,
+    "time": 0.088049
+   },
+   "jemalloc": {
+    "wall": 0.31,
+    "rss_mb": 1953.046875,
+    "time": 0.137445
+   },
+   "glibc": {
+    "wall": 4.78,
+    "rss_mb": 9498.0078125,
+    "time": 3.998581
+   }
+  },
+  "sh6bench": {
+   "Hoard": {
+    "wall": 0.88,
+    "rss_mb": 8.02734375,
+    "time": 0.873
+   },
+   "mimalloc": {
+    "wall": 0.8,
+    "rss_mb": 5.70703125,
+    "time": 0.8
+   },
+   "jemalloc": {
+    "wall": 0.87,
+    "rss_mb": 4.54296875,
+    "time": 0.871
+   },
+   "glibc": {
+    "wall": 1.08,
+    "rss_mb": 1.51171875,
+    "time": 1.083
+   }
+  },
+  "sh8bench-16": {
+   "Hoard": {
+    "wall": 1.64,
+    "rss_mb": 52.5390625,
+    "time": 1.632
+   },
+   "mimalloc": {
+    "wall": 1.53,
+    "rss_mb": 23.7578125,
+    "time": 1.529
+   },
+   "jemalloc": {
+    "wall": 1.48,
+    "rss_mb": 3.0625,
+    "time": 1.481
+   },
+   "glibc": {
+    "wall": 2.0,
+    "rss_mb": 1.515625,
+    "time": 1.999
+   }
+  },
+  "cfrac": {
+   "Hoard": {
+    "wall": 0.86,
+    "rss_mb": 4.58203125,
+    "time": 0.856
+   },
+   "mimalloc": {
+    "wall": 0.71,
+    "rss_mb": 3.703125,
+    "time": 0.716
+   },
+   "jemalloc": {
+    "wall": 0.75,
+    "rss_mb": 3.078125,
+    "time": 0.754
+   },
+   "glibc": {
+    "wall": 0.82,
+    "rss_mb": 1.515625,
+    "time": 0.821
+   }
+  },
+  "xmalloc-32": {
+   "Hoard": {
+    "wall": 2.61,
+    "rss_mb": 90.0390625,
+    "time": 2.603
+   },
+   "mimalloc": {
+    "wall": 2.34,
+    "rss_mb": 39.765625,
+    "time": 2.341
+   },
+   "jemalloc": {
+    "wall": 2.99,
+    "rss_mb": 3.0625,
+    "time": 2.989
+   },
+   "glibc": {
+    "wall": 2.95,
+    "rss_mb": 1.5390625,
+    "time": 2.951
+   }
+  },
+  "alloc_test-64": {
+   "Hoard": {
+    "wall": 0.21,
+    "rss_mb": 4.58984375,
+    "time": 0.202
+   },
+   "mimalloc": {
+    "wall": 0.3,
+    "rss_mb": 112.1953125,
+    "time": 0.303
+   },
+   "jemalloc": {
+    "wall": 0.19,
+    "rss_mb": 6.05078125,
+    "time": 0.192
+   },
+   "glibc": {
+    "wall": 0.22,
+    "rss_mb": 4.51171875,
+    "time": 0.217
+   }
+  },
+  "mstress-16": {
+   "Hoard": {
+    "wall": 0.53,
+    "rss_mb": 70.578125,
+    "time": 0.514
+   },
+   "mimalloc": {
+    "wall": 0.5,
+    "rss_mb": 25.74609375,
+    "time": 0.5
+   },
+   "jemalloc": {
+    "wall": 0.63,
+    "rss_mb": 3.05078125,
+    "time": 0.624
+   },
+   "glibc": {
+    "wall": 0.71,
+    "rss_mb": 1.53125,
+    "time": 0.708
+   }
+  },
+  "rptest-16": {
+   "Hoard": {
+    "wall": 2.75,
+    "rss_mb": 1475.578125,
+    "time": 2.613
+   },
+   "mimalloc": {
+    "wall": 7.54,
+    "rss_mb": 1423.91796875,
+    "time": 7.535
+   },
+   "jemalloc": {
+    "wall": 40.93,
+    "rss_mb": 2106.1171875,
+    "time": 40.92
+   },
+   "glibc": {
+    "wall": 10.07,
+    "rss_mb": 1234.3203125,
+    "time": 10.074
+   }
+  },
+  "rptest-64": {
+   "Hoard": {
+    "wall": 7.15,
+    "rss_mb": 5691.01953125,
+    "time": 6.569
+   },
+   "mimalloc": {
+    "wall": 19.43,
+    "rss_mb": 5286.6015625,
+    "time": 19.3
+   },
+   "jemalloc": {
+    "wall": 99.74,
+    "rss_mb": 7512.50390625,
+    "time": 99.713
+   },
+   "glibc": {
+    "wall": 22.86,
+    "rss_mb": 4921.86328125,
+    "time": 22.852
+   }
+  },
+  "malloc_large": {
+   "Hoard": {
+    "wall": 0.06,
+    "rss_mb": 6.84765625,
+    "time": 0.062
+   },
+   "mimalloc": {
+    "wall": 0.28,
+    "rss_mb": 3.71484375,
+    "time": 0.286
+   },
+   "jemalloc": {
+    "wall": 0.39,
+    "rss_mb": 3.046875,
+    "time": 0.394
+   },
+   "glibc": {
+    "wall": 0.04,
+    "rss_mb": 1.55078125,
+    "time": 0.038
+   }
+  },
+  "prodcons-16": {
+   "Hoard": {
+    "wall": 1.04,
+    "rss_mb": 2422.69921875,
+    "throughput": 117.3
+   },
+   "mimalloc": {
+    "wall": 1.28,
+    "rss_mb": 2307.68359375,
+    "throughput": 84.96
+   },
+   "jemalloc": {
+    "wall": 1.27,
+    "rss_mb": 2403.03515625,
+    "throughput": 116.72
+   },
+   "glibc": {
+    "wall": 7.49,
+    "rss_mb": 2422.5859375,
+    "throughput": 13.64
+   }
+  },
+  "prodcons-wide": {
+   "Hoard": {
+    "wall": 1.56,
+    "rss_mb": 2587.3359375,
+    "throughput": 96.4
+   },
+   "mimalloc": {
+    "wall": 1.2,
+    "rss_mb": 10898.75,
+    "throughput": 111.35
+   },
+   "jemalloc": {
+    "wall": 5.21,
+    "rss_mb": 2466.4375,
+    "throughput": 20.39
+   },
+   "glibc": {
+    "wall": 10.92,
+    "rss_mb": 2349.15625,
+    "throughput": 10.46
+   }
+  },
+  "cache-scratch-64": {
+   "Hoard": {
+    "wall": 0.53,
+    "rss_mb": 4.58984375,
+    "time": 0.529
+   },
+   "mimalloc": {
+    "wall": 0.53,
+    "rss_mb": 7.73046875,
+    "time": 0.526
+   },
+   "jemalloc": {
+    "wall": 0.53,
+    "rss_mb": 3.0625,
+    "time": 0.532
+   },
+   "glibc": {
+    "wall": 1.65,
+    "rss_mb": 1.5390625,
+    "time": 1.653
+   }
+  },
+  "cache-thrash-64": {
+   "Hoard": {
+    "wall": 0.02,
+    "rss_mb": 71.296875,
+    "time": 0.008
+   },
+   "mimalloc": {
+    "wall": 0.0,
+    "rss_mb": 81.8828125,
+    "time": 0.005
+   },
+   "jemalloc": {
+    "wall": 0.01,
+    "rss_mb": 79.53125,
+    "time": 0.012
+   },
+   "glibc": {
+    "wall": 0.11,
+    "rss_mb": 129.84765625,
+    "time": 0.097
+   }
+  }
+ }
+}

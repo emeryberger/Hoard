@@ -139,55 +139,54 @@ namespace Hoard {
 	   100,
 	   MaxObjectSize>::VALUE };
 
-    /// For a given bit position, return the first size class whose
-    /// max size is >= 2^bit. Precomputed table, 64 entries.
-    static int classForBit(int bit) {
-      static int table[64];
-      static bool inited = initBitTable(table);
-      (void)inited;
-      return table[bit];
-    }
+    /// The tables, computed at compile time. They used to be function-local
+    /// statics built on first use, so every c2s() call -- several per
+    /// size2class -- paid a guard check and a store, which made size2class
+    /// the top cost of large-object malloc/free on macOS.
+    struct Tables {
+      size_t sizes[NUM_SIZECLASSES];
+      int forBit[64];
+    };
 
-    /// Build the bit-to-class lookup table.
-    static bool initBitTable(int * table) {
-      // Ensure the size table is initialized first.
-      (void) c2s(0);
-      for (int b = 0; b < 64; b++) {
-	size_t target = (size_t)1 << b;
-	// Find the first class whose size >= target.
-	int cl = 0;
-	while (cl < NUM_SIZECLASSES - 1 && c2s(cl) < target) {
-	  cl++;
-	}
-	table[b] = cl;
-      }
-      return true;
-    }
-
-    /// Quickly compute the maximum size for a given size class.
-    static unsigned long c2s (int cl) {
-      static size_t sizes[NUM_SIZECLASSES];
-      static bool init = createTable ((size_t *) sizes);
-      init = init;
-      return sizes[cl];
-    }
-
-    /// Builds an array to speed size computations, stored in sizes.
-    static bool createTable (size_t * sizes)
-    {
-      const double base =
-	(1.0 + (double) MaxOverhead / (double) 100.0);
+    /// Each class is base = 1 + MaxOverhead/100 times the previous one,
+    /// rounded down to the alignment, then bumped by the alignment until the
+    /// ratio reaches base. Exact integer arithmetic. It reproduces the
+    /// former floating-point construction exactly for the classes Hoard uses
+    /// (<20, 16>); for bases not exact in binary (e.g. 1.14) the old code
+    /// could misjudge a ratio of exactly base and skip a class.
+    static constexpr Tables makeTables() {
+      Tables t {};
       size_t sz = Alignment;
       for (int i = 0; i < NUM_SIZECLASSES; i++) {
-	sizes[i] = sz;
-	size_t newSz = (size_t) (floor ((double) base * (double) sz));
-	newSz = newSz - (HL::Modulo<Alignment>::mod (newSz));
-	while ((double) newSz / (double) sz < base) {
+	t.sizes[i] = sz;
+	size_t newSz = sz + (sz * MaxOverhead) / 100;
+	newSz -= newSz % Alignment;
+	while (newSz * 100 < sz * (100 + MaxOverhead)) {
 	  newSz += Alignment;
 	}
 	sz = newSz;
       }
-      return true;
+      // For each bit position, the first class whose max size is >= 2^bit.
+      for (int b = 0; b < 64; b++) {
+	const size_t target = (size_t) 1 << b;
+	int cl = 0;
+	while (cl < NUM_SIZECLASSES - 1 && t.sizes[cl] < target) {
+	  cl++;
+	}
+	t.forBit[b] = cl;
+      }
+      return t;
+    }
+
+    static constexpr Tables _tables = makeTables();
+
+    static constexpr int classForBit (int bit) {
+      return _tables.forBit[bit];
+    }
+
+    /// The maximum size for a given size class.
+    static constexpr size_t c2s (int cl) {
+      return _tables.sizes[cl];
     }
 
   };

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
 project(hoard
-  VERSION 3.2
+  VERSION 3.3
   LANGUAGES CXX
   DESCRIPTION "High-performance scalable memory allocator"
 )
