@@ -376,6 +376,9 @@ namespace Hoard {
       	i--;
       }
 
+      if (_homeHeap != nullptr) {
+        _parentHeap->releaseHomeHeap (*_homeHeap);
+      }
       _homeHeap = nullptr;
       _myOwner = nullptr;
     }

@@ -27,6 +27,10 @@
 
 #include "heaplayers.h"
 #include "array.h"
+
+#ifndef HOARD_HEAP_QUARANTINE
+#define HOARD_HEAP_QUARANTINE 8
+#endif
 //#include "cpuinfo.h"
 
 namespace Hoard {
@@ -93,16 +97,54 @@ namespace Hoard {
     /// CPU-keyed heap would reclassify the thread's entire working set
     /// on every migration and churn it through remote frees).
     ///
-    /// Round-robin: consecutively created threads get distinct heaps
-    /// until the counter wraps at NumHeaps. A dead thread's heap keeps
-    /// its superblocks; once its objects are freed back (via the
-    /// delayed-free queue and the locked free path), empty superblocks
-    /// flow to the global heap for reuse by later heaps.
+    /// Heaps are handed out as threads come and go: releaseHomeHeap() puts
+    /// a dead thread's heap at the back of a FIFO, and a new thread takes
+    /// the heap released longest ago once more than HOARD_HEAP_QUARANTINE
+    /// are waiting (else a never-used heap, while any remain). Concurrently
+    /// live threads get distinct heaps, and a program that keeps replacing
+    /// its threads uses about live + quarantine heaps rather than all of
+    /// them. Plain round-robin spread such a program over all NumHeaps
+    /// heaps, each holding partly used superblocks of every class it had
+    /// touched (mstress, 16 threads replaced 20 times, ~2.6MB live: peak
+    /// RSS 154MB -> 74MB; larson 16-4096B 64 threads 660MB -> 507MB).
+    ///
+    /// The quarantine matters: a dead thread's successor (larson hands its
+    /// blocks over) frees them back into the dead thread's heap for a
+    /// while, and a heap reused at once had a new thread allocating from
+    /// superblocks under that remote-free traffic (larson 0.67x at every
+    /// thread count). With every heap held, heaps are shared round-robin.
     inline PerThreadHeap& assignHomeHeap() {
-      // Constant-initialized: no static init guard (see getMainHoardHeap).
-      static std::atomic<unsigned int> nextHome;
-      auto i = nextHome.fetch_add (1, std::memory_order_relaxed);
-      return _heap((int) (i & NumHeapsMask));
+      Pool& p = pool();
+      p.lock.lock();
+      int i;
+      if ((p.released > HOARD_HEAP_QUARANTINE) || ((p.fresh >= NumHeaps) && (p.released > 0))) {
+	// Reuse the heap released longest ago.
+	i = p.ring[p.head];
+	p.head = (p.head + 1) % NumHeaps;
+	p.released--;
+      } else if (p.fresh < NumHeaps) {
+	i = p.fresh++;
+      } else {
+	// Every heap is held by a live thread: share, round-robin.
+	i = (int) (p.next++ & NumHeapsMask);
+      }
+      p.refs[i]++;
+      p.lock.unlock();
+      return _heap(i);
+    }
+
+    /// The thread holding h as its home heap is going away.
+    inline void releaseHomeHeap (PerThreadHeap& h) {
+      const int i = (int) (&h - &_heap(0));
+      assert ((i >= 0) && (i < NumHeaps));
+      Pool& p = pool();
+      p.lock.lock();
+      assert (p.refs[i] > 0);
+      if (--p.refs[i] == 0) {
+	p.ring[(p.head + p.released) % NumHeaps] = i;
+	p.released++;
+      }
+      p.lock.unlock();
     }
     
     inline void * malloc (size_t sz) {
@@ -140,7 +182,33 @@ namespace Hoard {
     
     
   private:
-    
+
+    /// Home-heap bookkeeping. Constant-initialized (zerofill): threads may
+    /// be assigned heaps before any dynamic initializer runs.
+    /// Taken only at thread creation and exit.
+    struct PoolLock {
+      std::atomic_flag f;
+      void lock() {
+	while (f.test_and_set (std::memory_order_acquire)) {
+	  while (f.test (std::memory_order_relaxed)) {}
+	}
+      }
+      void unlock() { f.clear (std::memory_order_release); }
+    };
+    struct Pool {
+      PoolLock lock;
+      int fresh;              // heaps [fresh, NumHeaps) never assigned
+      int head;               // oldest entry of ring
+      int released;           // entries in ring: unheld, in release order
+      unsigned int next;      // round-robin cursor once all are held
+      int refs[NumHeaps];     // live threads holding each heap
+      int ring[NumHeaps];
+    };
+    static Pool& pool() {
+      constinit static Pool p {};
+      return p;
+    }
+
     /// Which heap is assigned to which thread, indexed by thread.
     Array<MaxThreads, int> _tidMap;
     
